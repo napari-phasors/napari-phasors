@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import copy
 import warnings
@@ -181,6 +182,38 @@ MANUAL_REFERENCE = "Manual values"
 #: Default colormap of the total-concentration layers; each component's
 #: concentration uses that component's own colormap.
 TOTAL_CONCENTRATION_COLORMAP = "viridis"
+#: Default colormap of a derived parameter's layers.
+PARAMETER_COLORMAP = "turbo"
+#: numpy functions a derived parameter's formula may call.
+PARAMETER_FUNCTIONS = {
+    name: getattr(np, name)
+    for name in ('abs', 'sqrt', 'exp', 'log', 'log10', 'minimum', 'maximum')
+}
+#: Formulas of the Presets menu, as ``(menu text, name, formula)``. They are
+#: written with fraction variables; in an absolute concentration they are
+#: offered with concentration ones.
+PARAMETER_PRESETS = (
+    ("Ratio: f1 / f2", "Ratio", "f1 / f2"),
+    ("Share of the second: f2 / (f1 + f2)", "Share", "f2 / (f1 + f2)"),
+    ("Intensity weighted: f1 * I", "Weighted", "f1 * I"),
+)
+#: Syntax a formula may use: arithmetic on numbers, variables and calls.
+_PARAMETER_NODES = (
+    ast.Expression,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Call,
+    ast.Name,
+    ast.Load,
+    ast.Constant,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Pow,
+    ast.USub,
+    ast.UAdd,
+)
 
 
 def _as_hex(color):
@@ -447,6 +480,70 @@ def component_concentrations(
     if brightness_ratio is None:
         return result, None, None
     return result
+
+
+def parameter_analysis_label(name):
+    """Return the bracket label of a derived parameter's layer."""
+    return f"(Parameter) {name}"
+
+
+def parse_parameter_analysis_label(label):
+    """Return the parameter name of a parameter label, else ``None``."""
+    prefix = parameter_analysis_label("")
+    if label and label.startswith(prefix) and len(label) > len(prefix):
+        return label[len(prefix) :]
+    return None
+
+
+def compile_parameter(expression, names):
+    """Compile a derived parameter's formula, or raise ``ValueError``.
+
+    Only arithmetic on numbers, the variables in *names* and the functions
+    of :data:`PARAMETER_FUNCTIONS` is accepted, so evaluating the result
+    cannot run anything else. Numbers are made floats, so a power of large
+    integers overflows at once instead of computing a huge integer.
+    """
+    try:
+        tree = ast.parse(expression.strip(), mode='eval')
+    except SyntaxError:
+        raise ValueError("The formula is not valid.") from None
+    for node in ast.walk(tree):
+        if not isinstance(node, _PARAMETER_NODES):
+            raise ValueError("Only + - * / ** and functions are allowed.")
+        if isinstance(node, ast.Call) and (
+            not isinstance(node.func, ast.Name)
+            or node.func.id not in PARAMETER_FUNCTIONS
+            or node.keywords
+        ):
+            raise ValueError(
+                "Functions allowed: " + ", ".join(PARAMETER_FUNCTIONS) + "."
+            )
+        if isinstance(node, ast.Name) and not (
+            node.id in names or node.id in PARAMETER_FUNCTIONS
+        ):
+            raise ValueError(f"Unknown variable '{node.id}'.")
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(
+                node.value, int | float
+            ):
+                raise ValueError("Only numbers can be written as constants.")
+            node.value = float(node.value)
+    return compile(tree, '<parameter>', 'eval')
+
+
+def evaluate_parameter(code, variables, shape):
+    """Return the map of a compiled formula on *variables*' arrays.
+
+    Pixels where the result is not finite (a division by zero, the log of
+    a negative number) are ``NaN``, so they are left out of the histogram
+    and the statistics as filtered pixels are.
+    """
+    namespace = {'__builtins__': {}, **PARAMETER_FUNCTIONS, **variables}
+    with np.errstate(all='ignore'):
+        values = np.asarray(eval(code, namespace), dtype=float)  # noqa: S307
+    values = np.broadcast_to(values, shape).copy()
+    values[~np.isfinite(values)] = np.nan
+    return values
 
 
 def harmonic_plane(layer, harmonic):
@@ -853,6 +950,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # from a layer's settings so that filling it is not taken for an
         # edit.
         self._restoring_concentration = False
+        #: Rows of the derived parameters, each a dict of its widgets.
+        self._parameter_rows = []
 
         # Dialog / event flags
         self.plot_dialog = None
@@ -973,6 +1072,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # Calibration inputs of an absolute concentration, only shown while
         # that method is selected.
         layout.addWidget(self._build_concentration_section())
+        layout.addWidget(self._build_parameters_section())
 
         # Calculate button (validated: greyed out until components are set)
         self.calculate_button = QPushButton("Run Component Analysis")
@@ -2002,6 +2102,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self._sync_component_histogram_toggles()
         self._refresh_editor_title()
         self._refresh_concentration_names()
+        self._refresh_parameter_rows()
 
     def _get_default_components_settings(self):
         """Get default settings dictionary for components parameters."""
@@ -2362,6 +2463,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
             self._restore_line_and_label_settings(settings)
             self._restore_concentration_ui(settings, current_harmonic)
+            self._restore_parameters_ui(settings)
 
             # Draw visual elements (lines between components) but do NOT
             # run analysis or create fraction layers.
@@ -2512,6 +2614,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
             self._restore_line_and_label_settings(settings)
             self._restore_concentration_ui(settings, current_harmonic)
+            self._restore_parameters_ui(settings)
 
             components_created = [
                 c
@@ -2976,6 +3079,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.calculate_button.setText("Run Multi-Component Analysis")
 
         self._update_concentration_visibility()
+        self._refresh_parameter_rows()
         self.draw_line_between_components()
         if was_concentration != self._is_concentration():
             # Fractions and concentrations are different quantities: the
@@ -3893,6 +3997,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             comp.name_label.setText(name if name else f"Component {idx + 1}")
         self._refresh_editor_title()
         self._refresh_concentration_names()
+        self._refresh_parameter_rows()
 
     def _on_component_name_changed(self, idx: int):
         """Apply a committed component name (Enter pressed or focus lost)."""
@@ -4943,8 +5048,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         if getattr(self, '_updating_linked_layers', False):
             return
 
-        if self._is_total_concentration_layer(layer):
-            self._on_total_display_changed(layer)
+        if self._cardless_series(layer) is not None:
+            self._on_cardless_display_changed(layer)
             return
 
         comp_idx = self._find_component_index_for_layer(layer)
@@ -5032,8 +5137,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         if getattr(self, '_updating_linked_layers', False):
             return
 
-        if self._is_total_concentration_layer(layer):
-            self._on_total_display_changed(layer)
+        if self._cardless_series(layer) is not None:
+            self._on_cardless_display_changed(layer)
             return
 
         comp_idx = self._find_component_index_for_layer(layer)
@@ -6509,6 +6614,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         if (
             isinstance(tag, dict)
             and tag.get('analysis_type') == ABSOLUTE_CONCENTRATION
+            and not tag.get('parameter')
         ):
             return tag
         return None
@@ -6517,18 +6623,32 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         """Return whether *layer* shows a total concentration."""
         return bool((self._concentration_tag(layer) or {}).get('total'))
 
-    def _on_total_display_changed(self, layer):
-        """Follow a total map's display on the others, and store it.
+    def _cardless_series(self, layer):
+        """Return the series of a layer with no component card, or ``None``.
 
-        The total belongs to no component card, so its display is kept in
+        That is the total of an absolute concentration, or a derived
+        parameter.
+        """
+        tag = self._parameter_tag(layer)
+        if tag is not None:
+            return tag['parameter']
+        if self._is_total_concentration_layer(layer):
+            return TOTAL_CONCENTRATION
+        return None
+
+    def _on_cardless_display_changed(self, layer):
+        """Follow a total or parameter map's display on the others.
+
+        Neither belongs to a component card, so their display is kept in
         its own entry of the analysis settings.
         """
+        series = self._cardless_series(layer)
         self._updating_linked_layers = True
         try:
             for other in self.viewer.layers:
                 if other is layer or not isinstance(other, Image):
                     continue
-                if not self._is_total_concentration_layer(other):
+                if self._cardless_series(other) != series:
                     continue
                 if other.colormap != layer.colormap:
                     other.colormap = layer.colormap
@@ -6543,15 +6663,19 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         store = self._settings_store()
         analysed = self._analysed_component_layers()
+        entry = self._layer_display_entry(layer)
+        path = ('concentration', 'total_display')
+        parameter = self._parameter_tag(layer)
+        if parameter is not None:
+            # Its display range only fits the formula it was set for.
+            entry['expression'] = parameter.get('expression')
+            path = ('parameter_display', series)
         if store is not None and analysed and not self._updating_settings:
-            for key, value in self._layer_display_entry(layer).items():
+            for key, value in entry.items():
                 store.update_committed(
-                    analysed,
-                    'component_analysis',
-                    ('concentration', 'total_display', key),
-                    value,
+                    analysed, 'component_analysis', (*path, key), value
                 )
-        if self._primary_histogram_component() == TOTAL_CONCENTRATION:
+        if self._primary_histogram_component() == series:
             self.histogram_widget.update_colormap(
                 colormap_colors=layer.colormap.colors,
                 contrast_limits=list(layer.contrast_limits),
@@ -6565,10 +6689,13 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return
         self._toggle_histogram_component(TOTAL_CONCENTRATION, checked)
 
-    def _configure_histogram_for_mode(self, units=None):
+    def _configure_histogram_for_mode(self, units=None, parameter=None):
         """Label the histogram's axis and range slider with what it shows."""
         histogram = self.histogram_widget
-        if self._is_concentration():
+        if parameter:
+            xlabel = parameter
+            prefix = f"{parameter} range"
+        elif self._is_concentration():
             units = self._concentration_units() if units is None else units
             suffix = f" ({units})" if units else ""
             xlabel = f"Concentration{suffix}"
@@ -6581,22 +6708,438 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         histogram._range_label_prefix = prefix
         histogram.range_label.setText(f"{prefix}:")
 
-    def _histogram_range_factor(self, low, high):
+    def _histogram_range_factor(self, low, high, parameter=False):
         """Return the range slider's resolution for values in ``[low, high]``.
 
         The slider stores ``value * factor`` in a 32-bit integer. Fractions
         keep the fixed factor of 1000; a concentration can be in any unit,
         so its factor is picked to give about a million steps up to its
-        largest magnitude.
+        largest magnitude, as is a derived *parameter*'s.
         """
-        if not self._is_concentration():
+        if not (parameter or self._is_concentration()):
             return 1000
         magnitude = max(abs(low), abs(high))
         if not np.isfinite(magnitude) or magnitude <= 0:
             return 1000
         return float(10.0 ** np.floor(np.log10(1e6 / magnitude)))
 
-    # ------------------------------------------------------- fraction filters
+    def _build_parameters_section(self):
+        """Build the rows of derived parameters.
+
+        A derived parameter is a formula on the component maps of the run
+        and the mean intensity, shown as a layer of its own on every
+        analysed image and plotted like a component.
+        """
+        box, box_layout = make_section("Derived parameters")
+        self.parameters_box = box
+
+        self.parameter_variables_label = QLabel()
+        self.parameter_variables_label.setWordWrap(True)
+        self.parameter_variables_label.setStyleSheet(
+            "color: rgba(128, 128, 128, 0.9); font-size: 11px;"
+        )
+        self.parameter_variables_label.setToolTip(
+            "Formulas use + - * / ** and the functions "
+            + ", ".join(PARAMETER_FUNCTIONS)
+            + ". Pixels where a formula has no finite value (a division by "
+            "zero) are left out, as filtered pixels are."
+        )
+        box_layout.addWidget(self.parameter_variables_label)
+
+        self._parameter_rows_layout = QVBoxLayout()
+        self._parameter_rows_layout.setContentsMargins(0, 0, 0, 0)
+        box_layout.addLayout(self._parameter_rows_layout)
+
+        buttons = QHBoxLayout()
+        self.add_parameter_btn = QPushButton("+ Add parameter")
+        self.add_parameter_btn.setToolTip(
+            "Add a formula computed on every analysed image."
+        )
+        self.add_parameter_btn.clicked.connect(
+            lambda: self._add_parameter_row()
+        )
+        buttons.addWidget(self.add_parameter_btn)
+        self.parameter_presets_btn = QPushButton("Presets")
+        presets = QMenu(self.parameter_presets_btn)
+        for text, name, formula in PARAMETER_PRESETS:
+            presets.addAction(
+                text,
+                lambda n=name, f=formula: self._add_preset_parameter(n, f),
+            )
+        self.parameter_presets_btn.setMenu(presets)
+        buttons.addWidget(self.parameter_presets_btn)
+        buttons.addStretch()
+        box_layout.addLayout(buttons)
+
+        self._refresh_parameter_rows()
+        return box
+
+    def _add_parameter_row(self, name="", formula=""):
+        """Add a row for a parameter and return it."""
+        row = {
+            'widget': QWidget(),
+            'name_edit': QLineEdit(name),
+            'formula_edit': QLineEdit(formula),
+            'histogram_checkbox': QCheckBox(),
+            'remove_button': QPushButton("✕"),
+        }
+        line = QHBoxLayout(row['widget'])
+        line.setContentsMargins(0, 0, 0, 0)
+        row['name_edit'].setPlaceholderText("Name")
+        row['name_edit'].setMaximumWidth(110)
+        row['formula_edit'].setPlaceholderText(self._parameter_placeholder())
+        row['histogram_checkbox'].setEnabled(False)
+        row['histogram_checkbox'].setToolTip(
+            "Plot this parameter in the histogram and statistics docks. "
+            "It is plotted alone: its values are not fractions."
+        )
+        row['remove_button'].setFixedWidth(28)
+        row['remove_button'].setToolTip("Remove this parameter.")
+        line.addWidget(row['name_edit'])
+        line.addWidget(QLabel("="))
+        line.addWidget(row['formula_edit'], 1)
+        line.addWidget(row['histogram_checkbox'])
+        line.addWidget(row['remove_button'])
+        self._parameter_rows_layout.addWidget(row['widget'])
+        self._parameter_rows.append(row)
+
+        row['name_edit'].editingFinished.connect(self._on_parameters_edited)
+        row['formula_edit'].editingFinished.connect(self._on_parameters_edited)
+        row['histogram_checkbox'].toggled.connect(
+            lambda checked, r=row: self._on_parameter_histogram_toggled(
+                r, checked
+            )
+        )
+        row['remove_button'].clicked.connect(
+            lambda _=False, r=row: self._remove_parameter_row(r)
+        )
+        self._refresh_parameter_rows()
+        return row
+
+    def _add_preset_parameter(self, name, formula):
+        """Add a preset formula, written in the current method's variables."""
+        prefix = self._parameter_prefix()
+        taken = {entry['name'] for entry in self._parameters()}
+        unique, n = name, 2
+        while unique in taken:
+            unique, n = f"{name} {n}", n + 1
+        self._add_parameter_row(unique, formula.replace('f', prefix))
+        self._on_parameters_edited()
+
+    def _remove_parameter_row(self, row):
+        """Remove a parameter and the layers that show it."""
+        self._parameter_rows.remove(row)
+        row['widget'].setParent(None)
+        row['widget'].deleteLater()
+        self._on_parameters_edited()
+
+    def _parameter_prefix(self):
+        """Return the letter of the component map variables."""
+        return 'c' if self._is_concentration() else 'f'
+
+    def _parameter_placeholder(self):
+        """Return an example formula in the current method's variables."""
+        prefix = self._parameter_prefix()
+        return f"e.g. {prefix}1 / {prefix}2"
+
+    def _parameter_symbols(self):
+        """Return ``{variable: component index}`` of the components."""
+        prefix = self._parameter_prefix()
+        return {
+            f"{prefix}{index + 1}": index
+            for index, comp in enumerate(self.components)
+            if comp is not None
+        }
+
+    def _parameters(self):
+        """Return the parameters of the rows, as ``{'name', 'expression'}``."""
+        return [
+            {
+                'name': row['name_edit'].text().strip(),
+                'expression': row['formula_edit'].text().strip(),
+            }
+            for row in self._parameter_rows
+            if row['name_edit'].text().strip()
+            or row['formula_edit'].text().strip()
+        ]
+
+    def _parameter_names(self):
+        """Return the names of the parameters of the rows."""
+        return [entry['name'] for entry in self._parameters()]
+
+    def _parameter_problem(self, entry, others):
+        """Return why *entry* cannot be computed, or ``None``.
+
+        *others* are the names of the parameters before it, which it may
+        not repeat.
+        """
+        name = entry['name']
+        components = {
+            self._component_display_name(index)
+            for index in self._parameter_symbols().values()
+        }
+        if not name:
+            return "Give the parameter a name."
+        if name in others or name in components or name == TOTAL_CONCENTRATION:
+            return f"'{name}' is already the name of a series."
+        try:
+            compile_parameter(
+                entry['expression'], [*self._parameter_symbols(), 'I']
+            )
+        except ValueError as error:
+            return str(error)
+        return None
+
+    def _refresh_parameter_rows(self):
+        """List the variables and mark the rows that cannot be computed."""
+        legend = [
+            f"{symbol} = {self._component_display_name(index)}"
+            for symbol, index in self._parameter_symbols().items()
+        ]
+        legend.append("I = mean intensity")
+        self.parameter_variables_label.setText(
+            "Formulas on the component "
+            + ("concentrations" if self._is_concentration() else "fractions")
+            + " and the intensity: "
+            + ", ".join(legend)
+        )
+        names = []
+        for row in self._parameter_rows:
+            entry = {
+                'name': row['name_edit'].text().strip(),
+                'expression': row['formula_edit'].text().strip(),
+            }
+            problem = (
+                self._parameter_problem(entry, names)
+                if entry['name'] or entry['expression']
+                else None
+            )
+            names.append(entry['name'])
+            edit = row['formula_edit']
+            edit.setPlaceholderText(self._parameter_placeholder())
+            edit.setStyleSheet(
+                "border: 2px solid #cc0000;" if problem is not None else ""
+            )
+            edit.setToolTip(problem or "")
+
+    def _on_parameters_edited(self):
+        """Keep the edited parameters and show them on analysed images."""
+        self._refresh_parameter_rows()
+        if self._updating_settings:
+            return
+        self._update_components_setting_in_metadata(
+            'parameters', self._parameters()
+        )
+        if not self._analysis_attempted:
+            return
+        with batched_layer_updates(self.viewer):
+            self._run_parameters()
+        self.on_layer_selection_changed()
+
+    def _on_parameter_histogram_toggled(self, row, checked):
+        """Add or drop a parameter from the plotted selection."""
+        if self._syncing_component_toggles:
+            return
+        self._toggle_histogram_component(
+            row['name_edit'].text().strip(), checked
+        )
+
+    def _restore_parameters_ui(self, settings):
+        """Fill the rows from the ``parameters`` of *settings*.
+
+        The rows are left alone when *settings* has none, keeping whatever
+        is being typed for a new analysis.
+        """
+        parameters = (settings or {}).get('parameters')
+        if not isinstance(parameters, list):
+            return
+        for row in list(self._parameter_rows):
+            self._parameter_rows.remove(row)
+            row['widget'].setParent(None)
+            row['widget'].deleteLater()
+        for entry in parameters:
+            if isinstance(entry, dict):
+                self._add_parameter_row(
+                    entry.get('name') or "", entry.get('expression') or ""
+                )
+
+    def _parameter_inputs(self, source):
+        """Return the variables of *source*'s formulas, as arrays.
+
+        The component maps are those of the run, before the histogram's
+        range clipped them. The second Linear Projection component has no
+        layer of its own: its map is one minus the first's.
+        """
+        variables = {'I': np.asarray(source.data, dtype=float)}
+        for symbol, index in self._parameter_symbols().items():
+            layers_map, invert = self._resolve_histogram_component(
+                self._component_display_name(index)
+            )
+            layer = layers_map.get(source.name)
+            if layer is None:
+                continue
+            values = np.asarray(
+                layer.metadata.get('fraction_data_original', layer.data),
+                dtype=float,
+            )
+            variables[symbol] = 1.0 - values if invert else values
+        return variables
+
+    def _run_parameters(self):
+        """Compute the parameters on every selected image and show them.
+
+        Parameters that cannot be computed are skipped, and the layers of
+        parameters that are gone are removed. The parameters are stored
+        with the analysis of the images they were computed on.
+        """
+        parameters = []
+        for entry in self._parameters():
+            if self._parameter_problem(entry, [p['name'] for p in parameters]):
+                continue
+            entry = dict(entry)
+            entry['code'] = compile_parameter(
+                entry['expression'], [*self._parameter_symbols(), 'I']
+            )
+            parameters.append(entry)
+
+        missing = set()
+        for source in self.parent_widget.get_selected_layers():
+            variables = self._parameter_inputs(source)
+            settings = (source.metadata.get('settings') or {}).get(
+                'component_analysis'
+            )
+            shown = []
+            for entry in parameters:
+                try:
+                    data = evaluate_parameter(
+                        entry['code'], variables, np.shape(variables['I'])
+                    )
+                except NameError as error:
+                    missing.add(f"{entry['name']}: {error.name}")
+                    continue
+                except (TypeError, ValueError) as error:
+                    missing.add(f"{entry['name']}: {error}")
+                    continue
+                shown.append(
+                    self._put_parameter_layer(source, entry, data, settings)
+                )
+            for existing in list(self.viewer.layers):
+                tag = self._parameter_tag(existing)
+                if (
+                    tag is not None
+                    and tag.get('source_layer') == source.name
+                    and not any(existing is layer for layer in shown)
+                ):
+                    with contextlib.suppress(KeyError, ValueError):
+                        self.viewer.layers.remove(existing)
+
+        stored = [
+            {'name': p['name'], 'expression': p['expression']}
+            for p in self._parameters()
+        ]
+        store = self._settings_store()
+        analysed = self._analysed_component_layers()
+        if store is not None and analysed and not self._updating_settings:
+            store.update_committed(
+                analysed, 'component_analysis', ('parameters',), stored
+            )
+        for message in sorted(missing):
+            show_warning(f"Derived parameter not computed. {message}")
+
+    def _put_parameter_layer(self, source, entry, data, settings):
+        """Create or update the layer of one parameter of *source*.
+
+        Like a concentration map, an existing layer is updated in place,
+        keeping its name and display; its display range is measured again
+        when the formula changed.
+        """
+        name = entry['name']
+        tag = {
+            'source_layer': source.name,
+            'component_index': None,
+            'analysis_type': self.analysis_type,
+            'parameter': name,
+            'expression': entry['expression'],
+        }
+        limits = self._value_limits(data)
+        layer = next(
+            (
+                existing
+                for existing in self.viewer.layers
+                if (self._parameter_tag(existing) or {}).get('source_layer')
+                == source.name
+                and self._parameter_tag(existing).get('parameter') == name
+            ),
+            None,
+        )
+        default_name = analysis_layer_name(
+            parameter_analysis_label(name), source.name
+        )
+        if layer is not None:
+            previous = self._parameter_tag(layer)
+            self._updating_linked_layers = True
+            try:
+                layer.data = data
+                layer.metadata['fraction_data_original'] = data
+                layer.metadata['phasor_component_fraction'] = tag
+                if previous.get('expression') != entry['expression']:
+                    layer.contrast_limits_range = limits
+                    layer.contrast_limits = limits
+                else:
+                    low, high = layer.contrast_limits_range
+                    layer.contrast_limits_range = (
+                        min(low, limits[0]),
+                        max(high, limits[1]),
+                    )
+            finally:
+                self._updating_linked_layers = False
+        else:
+            stored = ((settings or {}).get('parameter_display') or {}).get(
+                name
+            )
+            colormap = PARAMETER_COLORMAP
+            gamma = None
+            if isinstance(stored, dict):
+                colormap = (
+                    _colormap_from_stored(stored, default_name)
+                    or PARAMETER_COLORMAP
+                )
+                gamma = stored.get('gamma')
+                if (
+                    stored.get('contrast_limits')
+                    and stored.get('expression') == entry['expression']
+                ):
+                    limits = tuple(stored['contrast_limits'])
+            with contextlib.suppress(KeyError, ValueError):
+                self.viewer.layers.remove(self.viewer.layers[default_name])
+            layer = self.viewer.add_image(
+                data,
+                name=default_name,
+                scale=source.scale,
+                units=source.units,
+                colormap=colormap,
+                contrast_limits=limits,
+            )
+            if gamma is not None:
+                layer.gamma = gamma
+            layer.metadata['fraction_data_original'] = data
+            layer.metadata['phasor_component_fraction'] = tag
+
+        # Connecting a handler that is connected already is a no-op.
+        layer.events.colormap.connect(self._on_colormap_changed)
+        layer.events.contrast_limits.connect(self._on_contrast_limits_changed)
+        layer.events.gamma.connect(self._on_colormap_changed)
+        return layer
+
+    @staticmethod
+    def _parameter_tag(layer):
+        """Return *layer*'s tag if it shows a derived parameter."""
+        if not isinstance(layer, Image):
+            return None
+        tag = layer.metadata.get('phasor_component_fraction')
+        if isinstance(tag, dict) and tag.get('parameter'):
+            return tag
+        return None
 
     def _current_harmonic(self):
         """Return the harmonic a new criterion should be measured on."""
@@ -7221,8 +7764,6 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             if name != layer.name and name not in self.viewer.layers:
                 layer.name = name
 
-    # ----------------------------------------------------- pixel statistics
-
     def _reference_pixel_count(self, layer):
         """Return the pixels a fraction filter on *layer* is a share of.
 
@@ -7292,8 +7833,6 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             if count is not None:
                 totals[image_name] = count
         return totals
-
-    # --------------------------------------------------------- labels layers
 
     def _on_create_labels_toggled(self, checked):
         """Create or remove the labels layers when the toggle is switched."""
@@ -7647,6 +8186,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 self._run_concentration()
             else:
                 self._run_component_fit()
+            self._run_parameters()
 
             # A colour picked on a card before the layers existed colours them
             # now.
@@ -8534,6 +9074,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             if (
                 parse_component_analysis_label(label) is not None
                 or concentration is not None
+                or self._parameter_tag(layer) is not None
             ) and base == phasor_layer_base_name(old_name):
                 layer.name = analysis_layer_name(label, new_name)
             # Keep the identifying metadata tag in sync too. Matched by tag
@@ -8578,6 +9119,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         """
         if not isinstance(tag, dict):
             return None
+        if tag.get('parameter'):
+            return tag['parameter']
         if tag.get('total'):
             return TOTAL_CONCENTRATION
         idx = tag.get('component_index')
@@ -8695,8 +9238,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             tag = layer.metadata.get('phasor_component_fraction')
             if (
                 isinstance(tag, dict)
-                and tag.get('analysis_type')
-                in ('Component Fit', ABSOLUTE_CONCENTRATION)
+                and (
+                    tag.get('analysis_type')
+                    in ('Component Fit', ABSOLUTE_CONCENTRATION)
+                    or tag.get('parameter')
+                )
                 and self._component_display_name_from_tag(tag)
                 == component_name
             ):
@@ -8740,9 +9286,10 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             # display name from it so a manually renamed layer still surfaces
             # its component in the combobox.
             tag = layer.metadata.get('phasor_component_fraction')
-            if isinstance(tag, dict) and tag.get('analysis_type') in (
-                'Component Fit',
-                ABSOLUTE_CONCENTRATION,
+            if isinstance(tag, dict) and (
+                tag.get('analysis_type')
+                in ('Component Fit', ABSOLUTE_CONCENTRATION)
+                or tag.get('parameter')
             ):
                 display = self._component_display_name_from_tag(tag)
                 if display is not None:
@@ -9116,6 +9663,13 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                     available
                     and TOTAL_CONCENTRATION in self._histogram_components
                 )
+            for row in self._parameter_rows:
+                name = row['name_edit'].text().strip()
+                available = name in self._available_histogram_components
+                row['histogram_checkbox'].setEnabled(available)
+                row['histogram_checkbox'].setChecked(
+                    available and name in self._histogram_components
+                )
         finally:
             self._syncing_component_toggles = False
 
@@ -9137,12 +9691,22 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         if checked:
             if name in selected:
                 return
+            # Parameters are not fractions: they do not share the axis with
+            # the components.
+            parameters = self._parameter_names()
+            selected = [
+                other
+                for other in selected
+                if (other in parameters) == (name in parameters)
+            ]
             selected.append(name)
         else:
             if name not in selected:
                 return
             selected = [other for other in selected if other != name]
         self._histogram_components = selected
+        # Unticks the cards a parameter took the plot from, and back.
+        self._sync_component_histogram_toggles()
         self._on_histogram_component_changed()
 
     def _on_histogram_component_changed(self):
@@ -9393,7 +9957,9 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # The phasor-plot line gradient is always expressed in first-component
         # fraction space, so keep ``colormap_contrast_limits`` in that space.
         _primary_name, primary_layers, primary_invert = resolved[0]
-        if primary_invert:
+        if self._parameter_tag(next(iter(primary_layers.values()))):
+            pass
+        elif primary_invert:
             self.colormap_contrast_limits = [1.0 - max_val, 1.0 - min_val]
         else:
             self.colormap_contrast_limits = [min_val, max_val]
@@ -9442,7 +10008,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             )
             or {}
         )
-        self._configure_histogram_for_mode(primary_tag.get('units'))
+        parameter = primary_tag.get('parameter')
+        self._configure_histogram_for_mode(primary_tag.get('units'), parameter)
         colormap_colors, contrast_limits, gamma = self._component_colormap(
             primary_layers, primary_invert
         )
@@ -9486,8 +10053,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 range_max = data_max
 
             # ``colormap_contrast_limits`` drives the phasor-plot line gradient,
-            # which is always expressed in first-component fraction space.
-            if primary_invert:
+            # which is always expressed in first-component fraction space. A
+            # parameter is not on that line.
+            if parameter:
+                pass
+            elif primary_invert:
                 self.colormap_contrast_limits = [
                     1.0 - range_max,
                     1.0 - range_min,
@@ -9501,7 +10071,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             )
 
             self.histogram_widget.range_factor = self._histogram_range_factor(
-                data_min, data_max
+                data_min, data_max, bool(parameter)
             )
             self.histogram_widget.set_range(
                 range_min,
