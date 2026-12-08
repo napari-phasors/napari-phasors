@@ -33,7 +33,7 @@ import uuid
 import weakref
 
 import numpy as np
-from phasorpy.component import phasor_component_fit, phasor_component_fraction
+from phasorpy.component import phasor_component_fit
 from phasorpy.lifetime import (
     phasor_from_fret_donor,
     phasor_to_apparent_lifetime,
@@ -54,6 +54,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 from superqt import QRangeSlider
+
+from ._projection import linear_projection_fraction, projection_pair
 
 #: Key under ``layer.metadata['settings']`` holding the filter stack.
 MAPPING_FILTERS_KEY = 'mapping_filters'
@@ -408,19 +410,21 @@ def _compute_component_fraction(real, imag, params, context):
         return None
 
     if params.get('analysis_type') == 'Linear Projection':
-        if real is None or imag is None or index not in (0, 1):
+        removed = params.get('removed_component')
+        first, second = projection_pair(np.size(component_real), removed)
+        if real is None or imag is None or index not in (first, second):
             return None
         with np.errstate(divide='ignore', invalid='ignore'):
             fraction = np.asarray(
-                phasor_component_fraction(
-                    real, imag, component_real, component_imag
+                linear_projection_fraction(
+                    real, imag, component_real, component_imag, removed
                 ),
                 dtype=float,
             )
         # The second component of a projection has no fit of its own: what is
         # left of the pixel once the first component is accounted for is, by
         # definition, the second.
-        return fraction if index == 0 else 1.0 - fraction
+        return fraction if index == first else 1.0 - fraction
 
     planes = _component_fit_planes(params, context)
     if planes is None:

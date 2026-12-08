@@ -260,7 +260,8 @@ equivalent and for the analysis-type concepts.
 
 | Parameter | Description |
 |---|---|
-| **Analysis type** | **Linear Projection** (two components), **Component Fit** (multi-component fit), or **Absolute Concentration** (two components, see below). |
+| **Analysis type** | **Linear Projection** (two components, or three with one removed), **Component Fit** (multi-component fit), or **Absolute Concentration** (two components, see below). |
+| **Removed component** | Shown for a three-component **Linear Projection**: the component each pixel is projected from onto the line between the other two. Both remaining components get a fraction image. See {ref}`three-component-projection`. |
 | **Frequency (MHz)** | Used to convert a typed lifetime into G/S coordinates. |
 | **Harmonic** | Harmonic whose component G/S locations are currently being edited. Fits with more than 3 components need locations at several harmonics: switch this selector and enter G/S for each required harmonic. |
 | **Component G/S locations** *(required)* | One row per component (**+ Add component**), each with a name, G, S, and an optional lifetime (ns) field that, when a value is entered, converts to G/S automatically. Each component also has its own fraction-image colormap. |

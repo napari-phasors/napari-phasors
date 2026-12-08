@@ -652,13 +652,33 @@ def test_collect_components_linear_then_fit(qtbot, make_viewer_model):
     )
     assert config["concentration"]["reference_layer"] is None
 
-    # Adding a third component forces the Component Fit path.
+    # Adding a third component forces the Component Fit path, even from a
+    # Linear Projection.
+    widget.analysis_type_combo.setCurrentText("Linear Projection")
     widget._add_component_row("Third", 0.5, 0.5)
     assert widget.analysis_type_combo.currentText() == "Component Fit"
     assert widget.concentration_box.isHidden()
     components = widget.build_pipeline([1, 2]).components
     assert components["analysis_type"] == "fit"
     assert len(components["component_real"]) == 3
+    assert components["removed_component"] is None
+
+    # A Linear Projection of the three removes the one chosen.
+    assert widget.removed_component_box.isHidden()
+    widget.analysis_type_combo.setCurrentText("Linear Projection")
+    assert not widget.removed_component_box.isHidden()
+    assert widget.removed_component_combo.currentIndex() == 2
+    widget.removed_component_combo.setCurrentIndex(0)
+    widget._component_rows[2]["name"].setText("Lipid")
+    assert widget.removed_component_combo.itemText(2) == "Lipid"
+    widget._component_rows[1]["colormap"].setCurrentText("magma")
+    components = widget.build_pipeline([1, 2]).components
+    assert components["analysis_type"] == "linear"
+    assert components["removed_component"] == 0
+    # The overlay uses the measured component's colormap.
+    from napari_phasors._batch_analysis import _colormap_color_list
+
+    assert components["fractions_colormap"] == _colormap_color_list("magma")
 
 
 def test_n_component_fit_pipeline():
@@ -2193,6 +2213,18 @@ def test_component_dot_colors_linear_uses_colormap_ends():
     assert colors[0] == ramp[-1]
     assert colors[1] == ramp[0]
 
+    # With one of three removed, the other two take the ends.
+    colors = _component_dot_colors(
+        "Linear Projection",
+        ["viridis"] * 3,
+        ramp,
+        (0.0, 1.0),
+        True,
+        "dimgray",
+        removed=1,
+    )
+    assert colors == [ramp[-1], "dimgray", ramp[0]]
+
 
 def test_component_dot_colors_default_when_no_colormap_line():
     """With the overlay colormap off, all dots use the default color."""
@@ -3356,6 +3388,20 @@ def test_linear_projection_exports_both_fractions():
     finite = np.isfinite(first) & np.isfinite(second)
     np.testing.assert_allclose(second[finite], 1.0 - first[finite])
 
+    # Three components with the first removed export the other two.
+    config.update(
+        names=["Z", "A", "B"],
+        colormaps=["gray", "turbo", "viridis"],
+        component_real=[0.5, 0.8, 0.2],
+        component_imag=[0.1, 0.3, 0.3],
+        removed_component=0,
+    )
+    outputs = _apply_component_fraction(layer, config)
+    assert [o.name for o in outputs] == [
+        "FLIM data [(Linear Projection) A]",
+        "FLIM data [(Linear Projection) B]",
+    ]
+
 
 def test_combined_all_groups_plot_exported(qtbot, make_viewer_model, tmp_path):
     """Grouped combined export writes per-group AND an all-groups plot."""
@@ -4112,6 +4158,20 @@ def test_apply_component_settings_restores_linear_projection_type(
     config = widget.build_pipeline([1]).components
     assert config["analysis_type"] == "linear"
 
+    # A three-component projection brings back the component it removed.
+    analysis = settings["component_analysis"]
+    analysis["components"]["2"] = {
+        "name": "C",
+        "gs_harmonics": {"1": {"g": 0.5, "s": 0.1}},
+    }
+    analysis["removed_component"] = 1
+    widget._apply_settings_to_ui(settings)
+    config = widget.build_pipeline([1]).components
+    assert (config["analysis_type"], config["removed_component"]) == (
+        "linear",
+        1,
+    )
+
     # Copied settings of an absolute concentration reproduce the analysis, at
     # the harmonic it ran at.
     def concentration_settings(reference_layer):
@@ -4219,6 +4279,26 @@ def test_draw_components_overlay_plain_line_and_polygon():
         [0.1, 0.9, 0.5],
         [0.2, 0.5, 0.8],
         settings={"show_dots": False, "show_labels": False},
+    )
+    assert ax.patches
+    plt.close(fig)
+
+    # A Linear Projection removing one of three fills the triangle with the
+    # fraction colormap, or only outlines it without one.
+    projected = {"removed_component": 0, "show_colormap_line": True}
+    plt, fig, ax = _agg_axes()
+    draw_components_overlay(
+        ax,
+        [0.1, 0.9, 0.5],
+        [0.2, 0.5, 0.8],
+        settings={**projected, "fractions_colormap": ["blue", "red"]},
+    )
+    assert ax.images and not ax.patches
+    draw_components_overlay(
+        ax,
+        [0.1, 0.9, 0.5],
+        [0.2, 0.5, 0.8],
+        settings={**projected, "colormap_gamma": 0.5},
     )
     assert ax.patches
     plt.close(fig)
@@ -5033,7 +5113,7 @@ def test_components_overlay_squeezes_multi_dim_component_arrays():
 def test_components_overlay_returns_original_when_fraction_computation_fails(
     monkeypatch,
 ):
-    """If ``phasor_component_fraction`` raises, the overlay is returned
+    """If ``linear_projection_fraction`` raises, the overlay is returned
     unchanged instead of propagating the exception."""
     import napari_phasors._batch_analysis as ba
 
@@ -5052,7 +5132,7 @@ def test_components_overlay_returns_original_when_fraction_computation_fails(
     def _raise(*a, **k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(ba, "phasor_component_fraction", _raise)
+    monkeypatch.setattr(ba, "linear_projection_fraction", _raise)
 
     out = ba.BatchAnalysisWidget._components_overlay_with_fraction_data(
         overlay, real, imag

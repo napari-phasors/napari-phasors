@@ -1062,6 +1062,38 @@ def test_linear_projection_fraction_matches_phasorpy():
     )
     np.testing.assert_allclose(other, 1.0 - np.asarray(expected))
 
+    # Three components with the first removed measure the other two, from
+    # pixels projected from the first; the removed one has no fraction.
+    removed = _projection_params(1)
+    removed.update(
+        component_real=[0.5, 0.1, 0.9],
+        component_imag=[0.1, 0.05, 0.45],
+        removed_component=0,
+    )
+    from napari_phasors._projection import linear_projection_fraction
+
+    expected = linear_projection_fraction(
+        real, imag, [0.5, 0.1, 0.9], [0.1, 0.05, 0.45], 0
+    )
+    values = compute_metric(COMPONENT_FRACTION, real, imag, params=removed)
+    np.testing.assert_allclose(values, expected, equal_nan=True)
+    # Every point on a ray from the removed component to the line between
+    # the other two has the fraction of the point where it meets that line.
+    on_line = 0.3 * np.array([0.1, 0.05]) + 0.7 * np.array([0.9, 0.45])
+    ray = np.array([0.5, 0.1]) + np.outer(
+        [0.2, 0.5, 1.0], on_line - [0.5, 0.1]
+    )
+    np.testing.assert_allclose(
+        linear_projection_fraction(
+            ray[:, 0], ray[:, 1], [0.5, 0.1, 0.9], [0.1, 0.05, 0.45], 0
+        ),
+        0.3,
+    )
+    removed['component_index'] = 0
+    assert compute_metric(COMPONENT_FRACTION, real, imag, params=removed) is (
+        None
+    )
+
 
 @pytest.mark.parametrize(
     "params",
