@@ -60,6 +60,7 @@ from ._utils import (
     colormap_to_dict,
     make_section,
     make_slider_spin_row,
+    make_trash_button,
     set_layer_visible,
     setup_primary_button,
     split_analysis_layer_name,
@@ -660,10 +661,9 @@ class SelectionWidget(QWidget):
         visibility_button.setFixedSize(25, 25)
         visibility_button.setIconSize(QSize(18, 18))
 
-        remove_button = QPushButton("×")
-        remove_button.setFixedSize(25, 25)
-        remove_button.setToolTip(
-            f"Remove Selection {selection['class_id']} and clear its pixels."
+        remove_button = make_trash_button(
+            f"Remove Selection {selection['class_id']} and clear its pixels.",
+            size=25,
         )
 
         row_layout.addWidget(number_label)
@@ -2206,8 +2206,7 @@ class AutomaticClusteringWidget(QWidget):
             self.cluster_table.setCellWidget(table_row, 6, percentage_label)
 
             # Remove button
-            remove_button = QPushButton("×")
-            remove_button.setFixedSize(25, 25)
+            remove_button = make_trash_button("Remove this cluster.", size=25)
             remove_button.clicked.connect(
                 lambda _, idx=cluster_idx: self._remove_cluster(idx)
             )
@@ -3472,9 +3471,7 @@ class CursorSelectionWidget(QWidget):
         visibility_button.setFixedSize(25, 25)
         visibility_button.setIconSize(QSize(18, 18))
 
-        remove_button = QPushButton("×")
-        remove_button.setFixedSize(25, 25)
-        remove_button.setToolTip("Remove this cursor.")
+        remove_button = make_trash_button("Remove this cursor.", size=25)
 
         row_layout.addWidget(number_label)
         row_layout.addWidget(color_button)

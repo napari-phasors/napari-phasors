@@ -2901,6 +2901,8 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
                     output_layer.metadata[_MAPPING_OUTPUT_METADATA_KEY] = (
                         output_metadata
                     )
+                # Kept unclipped for the formulas of the Parameters tab.
+                output_layer.metadata['mapping_data_original'] = output_values
                 if gamma is not None:
                     output_layer.gamma = gamma
                 self._store_output_colormap(layer, output_type, output_layer)
