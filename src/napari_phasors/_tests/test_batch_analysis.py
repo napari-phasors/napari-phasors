@@ -528,25 +528,6 @@ def test_collect_components_linear_then_fit(qtbot, make_viewer_model):
     components = widget.build_pipeline([1, 2]).components
     assert components["analysis_type"] == "linear"
     assert len(components["names"]) == 2
-    assert components["parameters"] == []
-
-    # Derived parameters: one "name = formula" per line, checked up front.
-    widget.parameters_edit.setPlainText("Ratio = f1 / f2\n\n Sum=f1+I ")
-    assert widget.build_pipeline([1]).components["parameters"] == [
-        {"name": "Ratio", "expression": "f1 / f2"},
-        {"name": "Sum", "expression": "f1+I"},
-    ]
-    for text, message in (
-        ("f1 / f2", "line 1: Write it as"),
-        ("Ratio = f1\nRatio = f2", "line 2: 'Ratio' is already"),
-        ("Component 1 = f1", "already"),
-        ("Bad = f3", "Unknown variable 'f3'"),
-        ("Bad = c1", "Unknown variable 'c1'"),
-    ):
-        widget.parameters_edit.setPlainText(text)
-        with pytest.raises(ValueError, match=message):
-            widget.build_pipeline([1])
-    widget.parameters_edit.setPlainText("")
 
     # Absolute concentration: its inputs show only for that method, and
     # follow the component names and the calibrated component.
@@ -3759,44 +3740,6 @@ def test_apply_component_fraction_no_data_returns_empty():
     )
     assert _apply_component_fraction(odd, _concentration_config()) == []
 
-    # Derived parameters follow the component images, on the tab's variables.
-    config = _concentration_config(ratio=2.0, calibrated=1)
-    config["parameters"] = [
-        {"name": "Free share", "expression": "c1 / (c1 + c2)"},
-        {"name": "Per intensity", "expression": "c2 / I"},
-    ]
-    outputs = _apply_component_fraction(layer, config)
-    bound, free, _total, share, per_intensity = outputs
-    assert share.name == analysis_layer_name(
-        "(Parameter) Free share", layer.name
-    )
-    assert share.colormap.name == "turbo"
-    np.testing.assert_allclose(
-        share.data, free.data / (free.data + bound.data), equal_nan=True
-    )
-    with np.errstate(all="ignore"):
-        want = bound.data / np.asarray(layer.data, dtype=float)
-    want[~np.isfinite(want)] = np.nan
-    np.testing.assert_allclose(per_intensity.data, want, equal_nan=True)
-    linear = {
-        "names": ["A", "B"],
-        "component_real": [0.2, 0.8],
-        "component_imag": [0.1, 0.5],
-        "analysis_type": "linear",
-        "harmonic": 1,
-        "parameters": [{"name": "Ratio", "expression": "f1 / f2"}],
-    }
-    first, second, ratio = _apply_component_fraction(layer, linear)
-    with np.errstate(all="ignore"):
-        want = first.data / second.data
-    want[~np.isfinite(want)] = np.nan
-    np.testing.assert_allclose(ratio.data, want, equal_nan=True)
-    # A component the run did not make is named, not silently skipped.
-    config = _concentration_config()
-    config["parameters"] = [{"name": "Bad", "expression": "c2"}]
-    with pytest.raises(ValueError, match="'c2'"):
-        _apply_component_fraction(layer, config)
-
 
 def test_apply_component_fraction_fit_without_mean():
     layer = _make_phasor_layer()
@@ -4118,17 +4061,11 @@ def test_apply_component_settings_restores_linear_projection_type(
         }
     }
 
-    settings["component_analysis"]["parameters"] = [
-        {"name": "Ratio", "expression": "f1 / f2"},
-        "junk",
-    ]
     widget._apply_settings_to_ui(settings)
 
     assert widget.analysis_type_combo.currentText() == "Linear Projection"
     config = widget.build_pipeline([1]).components
     assert config["analysis_type"] == "linear"
-    assert config["parameters"] == [{"name": "Ratio", "expression": "f1 / f2"}]
-    widget.parameters_edit.setPlainText("")
 
     # Copied settings of an absolute concentration reproduce the analysis, at
     # the harmonic it ran at.
@@ -5375,7 +5312,6 @@ def _concentration_config(ratio=None, calibrated=0, units="mM"):
         ("img [Cursor selection]", "selection", None),
         ("img [Cluster selection]", "selection", None),
         ("img [Phasor]", None, "Phasor"),
-        ("img [(Parameter) Ratio]", "components", "Ratio"),
     ],
 )
 def test_batch_output_layer_classification(layer_name, tab, label):

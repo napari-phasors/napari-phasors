@@ -61,7 +61,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -108,16 +107,10 @@ from .components_tab import (
     ABSOLUTE_CONCENTRATION,
     CONCENTRATION_UNITS,
     MANUAL_REFERENCE,
-    PARAMETER_COLORMAP,
-    PARAMETER_FUNCTIONS,
     TOTAL_CONCENTRATION,
     TOTAL_CONCENTRATION_COLORMAP,
-    compile_parameter,
     component_concentrations,
-    evaluate_parameter,
     harmonic_plane,
-    parameter_analysis_label,
-    parse_parameter_analysis_label,
     phasor_reference_from_layer,
 )
 from .selection_tab import ColorButton
@@ -436,51 +429,6 @@ def _select_harmonic_arrays(layer, harmonic):
 
 
 def _apply_component_fraction(layer, components):
-    """Return the component images of ``layer``, then its parameter images.
-
-    See :func:`_component_images` and :func:`_parameter_images`.
-    """
-    images = _component_images(layer, components)
-    if images and components.get("parameters"):
-        images.extend(_parameter_images(layer, components, images))
-    return images
-
-
-def _parameter_images(layer, components, images):
-    """Return the images of the derived parameters of ``layer``.
-
-    Mirrors the interactive Components tab: ``f1, f2, …`` are the component
-    *images* (``c1, c2, …`` for absolute concentrations, whose images start
-    with the calibrated component's) and ``I`` is the mean intensity. A
-    formula using a component the run did not make raises, naming it.
-    """
-    if components["analysis_type"] == "concentration":
-        calibrated = components["concentration"].get("calibrated_component")
-        first = 1 if calibrated == 1 else 0
-        order, prefix = (first, 1 - first), "c"
-    else:
-        order, prefix = range(len(components["names"])), "f"
-    variables = {
-        f"{prefix}{index + 1}": np.asarray(image.data, dtype=float)
-        for index, image in zip(order, images, strict=False)
-    }
-    variables["I"] = np.asarray(layer.data, dtype=float)
-    outputs = []
-    for entry in components["parameters"]:
-        code = compile_parameter(entry["expression"], list(variables))
-        outputs.append(
-            _make_output_image(
-                evaluate_parameter(code, variables, variables["I"].shape),
-                analysis_layer_name(
-                    parameter_analysis_label(entry["name"]), layer.name
-                ),
-                colormap=PARAMETER_COLORMAP,
-            )
-        )
-    return outputs
-
-
-def _component_images(layer, components):
     """Run an N-component analysis on ``layer`` and return fraction layers.
 
     Two analysis types are supported, mirroring the interactive Components tab:
@@ -2607,21 +2555,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
 
         self.concentration_box = self._build_concentration_box()
         group_layout.addWidget(self.concentration_box)
-
-        parameters_box, parameters_layout = self._section("Derived parameters")
-        self.parameters_edit = QPlainTextEdit()
-        self.parameters_edit.setPlaceholderText("Ratio = f1 / f2")
-        self.parameters_edit.setMaximumHeight(70)
-        self.parameters_edit.setToolTip(
-            "One parameter per line, as 'name = formula', exported as an "
-            "image of its own. Formulas use the component fractions f1, "
-            "f2, … (c1, c2 for absolute concentrations), the mean intensity "
-            "I, + - * / ** and the functions "
-            + ", ".join(PARAMETER_FUNCTIONS)
-            + "."
-        )
-        parameters_layout.addWidget(self.parameters_edit)
-        group_layout.addWidget(parameters_box)
 
         style_section_box, style_section_layout = self._section(
             "Fraction images and phasor plot styling"
@@ -5464,16 +5397,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             if index >= 0:
                 self.analysis_type_combo.setCurrentIndex(index)
 
-        parameters = component_analysis.get("parameters")
-        if isinstance(parameters, list):
-            self.parameters_edit.setPlainText(
-                "\n".join(
-                    f"{p.get('name')} = {p.get('expression')}"
-                    for p in parameters
-                    if isinstance(p, dict)
-                )
-            )
-
         concentration = component_analysis.get("concentration")
         if isinstance(concentration, dict):
             self._apply_concentration_settings(
@@ -5658,7 +5581,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         contrast = self._contrast_value(self.components_contrast)
         config = {
             "analysis_type": analysis_type,
-            "parameters": self._collect_parameters(analysis_type, names),
             "names": names,
             "colormaps": colormaps,
             "contrast_limits": contrast,
@@ -5715,35 +5637,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             }
         )
         return config
-
-    def _collect_parameters(self, analysis_type, names):
-        """Return the typed derived parameters, or raise ``ValueError``."""
-        prefix = "c" if analysis_type == "concentration" else "f"
-        symbols = [f"{prefix}{index + 1}" for index in range(len(names))]
-        parameters = []
-        lines = self.parameters_edit.toPlainText().splitlines()
-        for number, line in enumerate(lines, start=1):
-            if not line.strip():
-                continue
-            name, equals, expression = line.partition("=")
-            name = name.strip()
-            taken = [
-                *names,
-                TOTAL_CONCENTRATION,
-                *(p["name"] for p in parameters),
-            ]
-            try:
-                if not equals or not name:
-                    raise ValueError("Write it as 'name = formula'.")
-                if name in taken:
-                    raise ValueError(f"'{name}' is already a series name.")
-                compile_parameter(expression, [*symbols, "I"])
-            except ValueError as error:
-                raise ValueError(
-                    f"Derived parameter on line {number}: {error}"
-                ) from None
-            parameters.append({"name": name, "expression": expression.strip()})
-        return parameters
 
     def _component_coords_at(self, harmonic):
         """Return ``(reals, imags)`` of every component at ``harmonic``."""
@@ -6214,7 +6107,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         if (
             parse_component_analysis_label(analysis) is not None
             or parse_concentration_analysis_label(analysis) is not None
-            or parse_parameter_analysis_label(analysis) is not None
         ):
             return "components"
         if analysis in (
@@ -6243,9 +6135,6 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         concentration = parse_concentration_analysis_label(analysis)
         if concentration is not None:
             return f"{concentration} concentration"
-        parameter = parse_parameter_analysis_label(analysis)
-        if parameter is not None:
-            return parameter
         parsed = parse_component_analysis_label(analysis)
         if parsed is not None:
             return f"{parsed[1]} fraction"
