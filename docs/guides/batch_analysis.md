@@ -22,10 +22,12 @@ The widget is organized into tabs, one per pipeline stage:
 - **Components** — multi-component fraction analysis
 - **Phasor Mapping** — lifetime, phase, and modulation images
 - **FRET** — apparent FRET efficiency images
+- **Parameters**: derived parameters, formulas combining the outputs above
 
 Only **Setup** is mandatory: it requires an **input folder** and an **export
 folder**. Every other analysis tab (Signal Export, Calibration, Filter &
-Threshold, Masks, Selection, Components, Phasor Mapping, FRET) has an
+Threshold, Masks, Selection, Components, Phasor Mapping, FRET, Parameters)
+has an
 **Enable** toggle at the top; the rest of the tab's controls are greyed out
 until it is switched on, and clicking a disabled control flashes a reminder
 next to the toggle. Fields marked with a red <span style='color:#e74c3c;'>*</span>
@@ -36,6 +38,8 @@ order) since they change the phasor coordinates that every other analysis
 reads. Masks restrict which pixels are analyzed. The remaining analysis tabs
 (Signal Export, Selection, Components, Phasor Mapping, FRET) are independent
 of each other and can be enabled in any combination in a single run.
+Parameters, if enabled, run last of these, since their formulas use the
+outputs of Components, Phasor Mapping and FRET.
 
 Once configured, click **Run batch analysis** at the bottom of the widget. A
 progress bar and status label track the run across all files.
@@ -359,10 +363,59 @@ statistics table (CSV), and the phasor plot with the FRET overlay. See
 [Outputs (shared pattern)](#outputs-shared-pattern) below.
 
 
+## Parameters
+
+Computes derived parameters: formulas that combine, pixel by pixel, the
+outputs of the Components, Phasor Mapping and FRET tabs and the mean
+intensity, exported as an image of their own per file. See
+{doc}`derived_parameters` for the interactive-widget equivalent.
+
+### Formulas
+
+Write one parameter per line, as `name = formula`, for example:
+
+```text
+Ratio = Free_fraction / Bound_fraction
+Weighted = Free_fraction * Mean_intensity
+```
+
+Variables are the names of the outputs made earlier in the same run, with
+underscores in place of spaces:
+
+| Output | Variable |
+|---|---|
+| Component fraction | `<name>_fraction`, for example `Free_fraction` |
+| Absolute concentration | `<name>_concentration` and `Total_concentration` |
+| Phasor Mapping | `Phase`, `Modulation`, `Apparent_Phase_Lifetime`, `Apparent_Modulation_Lifetime`, `Normal_Lifetime` |
+| FRET | `FRET_efficiency` |
+| Any file | `Mean_intensity` |
+
+Formulas use `+ - * / **`, parentheses, numbers and the functions `sqrt`,
+`log` (natural logarithm), `log10`, `exp` and `abs`. Pixels where a formula
+has no finite result are left empty.
+
+The lines are checked when the batch starts: each needs a name and an `=`,
+names must be unique, and the formula must be valid. Whether a variable
+exists is only known once a file has been analysed: a formula using an output
+the run did not make (for example `Phase` with Phasor Mapping disabled) fails
+that file with *Parameters failed: Unknown variable*.
+
+**Copy settings from layer / OME-TIFF…** fills the formulas from the
+parameters stored with the layer or file.
+
+### Outputs
+
+Formats for exporting the parameter images, per-file histogram and
+statistics table (CSV), into a `Parameters` folder. Each image's display
+range starts at the 0.5th to 99.5th percentile of its values. See
+[Outputs (shared pattern)](#outputs-shared-pattern) below; there is no
+phasor plot overlay for parameters.
+
+
 ## Outputs (shared pattern)
 
-The Components, Phasor Mapping, and FRET tabs share the same **Outputs**
-section layout:
+The Components, Phasor Mapping, FRET and Parameters tabs share the same
+**Outputs** section layout:
 
 | Parameter | Description |
 |---|---|
