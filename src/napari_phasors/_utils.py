@@ -196,6 +196,54 @@ def analysis_section_stylesheet():
     )
 
 
+#: Look of a card's trash button: flat, red on hover.
+TRASH_BUTTON_STYLE = (
+    "QPushButton#trashButton { background: transparent; border: none;"
+    " border-radius: 3px; padding: 0px; }"
+    "QPushButton#trashButton:hover { background: rgba(255, 85, 85, 0.18); }"
+)
+
+
+def make_trash_icon(color="#9a9a9a", size=16):
+    """Return a trash-can outline ``QIcon`` drawn in *color*."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.3)
+    painter.setPen(pen)
+    unit = size / 16.0
+    painter.drawLine(
+        QPointF(2.5 * unit, 4 * unit), QPointF(13.5 * unit, 4 * unit)
+    )
+    painter.drawRect(QRectF(6 * unit, 2 * unit, 4 * unit, 2 * unit))
+    painter.drawRoundedRect(
+        QRectF(4 * unit, 4 * unit, 8 * unit, 10 * unit), unit, unit
+    )
+    for x in (6.7, 9.3):
+        painter.drawLine(
+            QPointF(x * unit, 6.5 * unit), QPointF(x * unit, 11.5 * unit)
+        )
+    painter.end()
+    return QIcon(pixmap)
+
+
+def make_trash_button(tooltip, size=22):
+    """Return a flat trash-icon button that removes a card or row."""
+    from qtpy.QtWidgets import QPushButton
+
+    button = QPushButton()
+    button.setObjectName("trashButton")
+    button.setIcon(make_trash_icon())
+    button.setIconSize(QSize(size - 6, size - 6))
+    button.setFixedSize(size, size)
+    button.setStyleSheet(TRASH_BUTTON_STYLE)
+    button.setCursor(Qt.PointingHandCursor)
+    button.setToolTip(tooltip)
+    return button
+
+
 def make_section(title):
     """Return ``(box, layout)`` for a titled section group inside a tab."""
     box = QGroupBox(title)

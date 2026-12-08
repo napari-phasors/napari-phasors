@@ -23,6 +23,7 @@ parts:
   - file: guides/component_analysis
   - file: guides/phasor_mapping
   - file: guides/fret_analysis
+  - file: guides/derived_parameters
   - file: guides/histogram_statistics
   - file: guides/timelapse
   - file: guides/exporting

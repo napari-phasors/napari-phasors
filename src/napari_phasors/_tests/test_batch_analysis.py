@@ -2122,10 +2122,14 @@ def test_run_batch_exports_extra_layers(qtbot, make_viewer_model, tmp_path):
     widget.export_image_checkbox.setChecked(False)
     widget.suffix_edit.setText("_analyzed")
 
-    # Mapping and selection both produce extra exported layers.
+    # Mapping and selection both produce extra exported layers, and so do
+    # parameters computed on the mapping's outputs.
     widget.mapping_group.setChecked(True)
     widget.mapping_output_combo.setCheckedItems(["Normal Lifetime"])
     widget.selection_group.setChecked(True)
+    widget.parameters_group.setChecked(True)
+    widget.parameters_edit.setPlainText("Rate = 1 / Normal_Lifetime")
+    widget.parameters_export_controls["stats"].setChecked(True)
 
     widget.run_batch()
 
@@ -2142,6 +2146,8 @@ def test_run_batch_exports_extra_layers(qtbot, make_viewer_model, tmp_path):
         ).glob("*.png")
     )
     assert mapping_images
+    assert list((out_root / "Parameters").rglob("*Rate*.png"))
+    assert list((out_root / "Parameters").rglob("*.csv"))
 
 
 # -- Round 5: component overlay style + export modes -----------------------
@@ -5351,6 +5357,7 @@ def _concentration_config(ratio=None, calibrated=0, units="mM"):
         ("img [Cursor selection]", "selection", None),
         ("img [Cluster selection]", "selection", None),
         ("img [Phasor]", None, "Phasor"),
+        ("img [(Parameter) Ratio]", "parameters", "Ratio"),
     ],
 )
 def test_batch_output_layer_classification(layer_name, tab, label):
@@ -5375,3 +5382,79 @@ def test_run_button_is_blocked_with_a_reason_until_configured(
     widget._export_folder = None
     widget._update_run_enabled()
     assert widget.run_button.toolTip() == widget._run_validation()
+
+
+def test_derived_parameters_pipeline_and_settings(qtbot, make_viewer_model):
+    """Parameters use every earlier step's outputs, are checked when the
+    batch is set up and are copied from a layer's settings."""
+    from napari_phasors._batch_analysis import _apply_parameters
+
+    layer = _make_phasor_layer(name="a", harmonic=[1])
+    pipeline = BatchPipeline(
+        components={
+            "analysis_type": "linear",
+            "names": ["Free", "Bound"],
+            "component_real": [0.2, 0.8],
+            "component_imag": [0.1, 0.5],
+            "harmonic": 1,
+        },
+        mapping={"output_types": ["Phase"], "frequency": 80.0, "harmonic": 1},
+        parameters=[
+            {
+                "name": "Ratio",
+                "expression": "Free_fraction / Bound_fraction * Phase",
+            },
+            {"name": "Twice", "expression": "2 * Mean_intensity"},
+        ],
+    )
+    free, bound, phase, ratio, twice = apply_pipeline(layer, pipeline)
+    assert ratio.name == analysis_layer_name("(Parameter) Ratio", layer.name)
+    assert ratio.colormap.name == "turbo"
+    with np.errstate(all="ignore"):
+        want = free.data / bound.data * phase.data
+    want[~np.isfinite(want)] = np.nan
+    np.testing.assert_allclose(ratio.data, want, equal_nan=True)
+    np.testing.assert_allclose(twice.data, 2 * np.asarray(layer.data))
+    odd = Image(np.ones((2, 2)), name="odd [Phase]")
+    assert _apply_parameters(layer, [], [odd]) == []
+    with pytest.raises(RuntimeError, match="Parameters failed.*'Phase'"):
+        apply_pipeline(
+            layer,
+            BatchPipeline(parameters=[{"name": "P", "expression": "Phase"}]),
+        )
+
+    widget = BatchAnalysisWidget(make_viewer_model())
+    qtbot.addWidget(widget)
+    assert widget.build_pipeline([1]).parameters is None
+    widget.parameters_group.setChecked(True)
+    widget.parameters_edit.setPlainText("Ratio = Free_fraction / x\n\n B=1 ")
+    assert widget.build_pipeline([1]).parameters == [
+        {"name": "Ratio", "expression": "Free_fraction / x"},
+        {"name": "B", "expression": "1"},
+    ]
+    for text, message in (
+        ("", "at least one"),
+        ("f1 / f2", "line 1: Write it as"),
+        ("R = a\nR = b", "line 2: 'R' is already"),
+        ("R = a +", "not valid"),
+    ):
+        widget.parameters_edit.setPlainText(text)
+        with pytest.raises(ValueError, match=message):
+            widget.build_pipeline([1])
+
+    widget.parameters_group.setChecked(False)
+    widget._apply_settings_to_ui({"derived_parameters": {"parameters": []}})
+    assert not widget.parameters_group.isChecked()
+    widget._apply_settings_to_ui(
+        {
+            "derived_parameters": {
+                "parameters": [
+                    {"name": "Ratio", "expression": "a / b"},
+                    {"name": "Empty", "expression": ""},
+                    "junk",
+                ]
+            }
+        }
+    )
+    assert widget.parameters_group.isChecked()
+    assert widget.parameters_edit.toPlainText() == "Ratio = a / b"

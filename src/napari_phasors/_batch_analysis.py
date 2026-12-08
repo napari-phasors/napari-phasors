@@ -18,6 +18,7 @@ import ast
 import contextlib
 import csv
 import os
+import re
 import shutil
 import tempfile
 import warnings
@@ -61,6 +62,7 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -112,6 +114,18 @@ from .components_tab import (
     component_concentrations,
     harmonic_plane,
     phasor_reference_from_layer,
+)
+from .parameters_tab import (
+    INTENSITY_LABEL,
+    PARAMETER_COLORMAP,
+    PARAMETER_FUNCTIONS,
+    PARAMETERS_SETTINGS_KEY,
+    ParametersWidget,
+    compile_parameter,
+    evaluate_parameter,
+    parameter_analysis_label,
+    parse_parameter_analysis_label,
+    variable_identifier,
 )
 from .selection_tab import ColorButton
 
@@ -245,6 +259,7 @@ class BatchPipeline:
     components: dict | None = None
     mapping: dict | None = None
     fret: dict | None = None
+    parameters: list | None = None
     selection: dict | None = None
     warnings: list = field(default_factory=list)
 
@@ -343,11 +358,73 @@ def apply_pipeline(layer, pipeline):
         with _pipeline_step("FRET"):
             extra_layers.extend(_apply_fret(layer, pipeline.fret))
 
+    if pipeline.parameters:
+        with _pipeline_step("Parameters"):
+            extra_layers.extend(
+                _apply_parameters(layer, pipeline.parameters, extra_layers)
+            )
+
     if pipeline.selection is not None:
         with _pipeline_step("Selection"):
             extra_layers.extend(_apply_selection(layer, pipeline.selection))
 
     return extra_layers
+
+
+def output_label(layer_name):
+    """Return the analysis label of the output *layer_name*.
+
+    A component-analysis layer yields ``"<component> fraction"``, an
+    absolute-concentration layer ``"<component> concentration"`` and a
+    parameter's layer the parameter's name: the names the Parameters tab
+    gives them too.
+    """
+    analysis = split_analysis_layer_name(layer_name)[1]
+    if analysis is None:
+        return layer_name
+    concentration = parse_concentration_analysis_label(analysis)
+    if concentration is not None:
+        return f"{concentration} concentration"
+    parsed = parse_component_analysis_label(analysis)
+    if parsed is not None:
+        return f"{parsed[1]} fraction"
+    parameter = parse_parameter_analysis_label(analysis)
+    if parameter is not None:
+        return parameter
+    return analysis
+
+
+def _apply_parameters(layer, parameters, outputs):
+    """Return the images of the derived *parameters* of ``layer``.
+
+    Mirrors the Parameters tab: the variables are the analysis *outputs*
+    made from ``layer`` before this step, named after their labels
+    (``Free_fraction``, ``Phase``, ``FRET_efficiency``), and
+    ``Mean_intensity``. A formula using an output the run did not make
+    raises, naming it.
+    """
+    variables = {
+        variable_identifier(INTENSITY_LABEL): np.asarray(layer.data, float)
+    }
+    for output in outputs:
+        values = np.asarray(output.data, dtype=float)
+        if values.shape == np.shape(layer.data):
+            variables[variable_identifier(output_label(output.name))] = values
+    images = []
+    for entry in parameters:
+        code = compile_parameter(entry["expression"], list(variables))
+        data = evaluate_parameter(code, variables, np.shape(layer.data))
+        images.append(
+            _make_output_image(
+                data,
+                analysis_layer_name(
+                    parameter_analysis_label(entry["name"]), layer.name
+                ),
+                colormap=PARAMETER_COLORMAP,
+                contrast_limits=ParametersWidget._robust_limits(data),
+            )
+        )
+    return images
 
 
 def _load_mask_array(path):
@@ -1267,6 +1344,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         "components": "Component Analysis",
         "phasor_mapping": "Phasor Mapping",
         "fret": "FRET Analysis",
+        "parameters": "Parameters",
         "selection": "Selection Analysis",
     }
 
@@ -1275,7 +1353,13 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
 
     # Tabs that produce a colormapped analysis image with per-tab export
     # formats (decoupled from the global Setup "Export as" formats).
-    _TAB_IMAGE_TABS = {"components", "phasor_mapping", "fret", "selection"}
+    _TAB_IMAGE_TABS = {
+        "components",
+        "phasor_mapping",
+        "fret",
+        "parameters",
+        "selection",
+    }
 
     def __init__(self, viewer: "napari.viewer.Viewer"):
         """Build the batch analysis window and all of its tabs."""
@@ -1342,6 +1426,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         self.tabs.addTab(self._build_components_tab(), "Components")
         self.tabs.addTab(self._build_mapping_tab(), "Phasor Mapping")
         self.tabs.addTab(self._build_fret_tab(), "FRET")
+        self.tabs.addTab(self._build_parameters_tab(), "Parameters")
         layout.addWidget(self.tabs, 1)
 
         self._build_run_footer(layout)
@@ -1364,6 +1449,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             self.components_group,
             self.mapping_group,
             self.fret_group,
+            self.parameters_group,
             self.selection_group,
             self.signal_group,
         ]
@@ -3166,6 +3252,89 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         outer.addWidget(content)
         outer.addStretch()
         return self._scrollable(tab)
+
+    def _build_parameters_tab(self):
+        """Build and return the Parameters tab."""
+        tab = QWidget()
+        outer = QVBoxLayout(tab)
+        self.parameters_group, body, content = self._enable_section(
+            "Enable derived parameters",
+            "Combine, pixel by pixel, the outputs of the other analyses and "
+            "the mean intensity into parameters exported as images of their "
+            "own. They are computed after Components, Phasor Mapping and "
+            "FRET.",
+        )
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        box, box_layout = self._section("Formulas")
+        self.parameters_edit = QPlainTextEdit()
+        self.parameters_edit.setPlaceholderText(
+            "Ratio = Free_fraction / Bound_fraction"
+        )
+        self.parameters_edit.setToolTip(
+            "One parameter per line, as 'name = formula'. Variables are the "
+            "outputs' names with underscores: Free_fraction, "
+            "Free_concentration, Phase, Apparent_Phase_Lifetime, "
+            "FRET_efficiency, Mean_intensity. Formulas use + - * / ** and "
+            "the functions " + ", ".join(PARAMETER_FUNCTIONS) + "."
+        )
+        box_layout.addWidget(self.parameters_edit)
+        body_layout.addWidget(box)
+        self.parameters_export_controls = self._output_controls(
+            "Parameters", "Export parameters as:"
+        )
+        self.parameters_export_controls["plot"].setVisible(False)
+        body_layout.addWidget(self.parameters_export_controls["widget"])
+        outer.addWidget(content)
+        outer.addStretch()
+        return self._scrollable(tab)
+
+    def _collect_parameters(self):
+        """Return the typed parameters, or raise ``ValueError``.
+
+        Only the formulas' syntax can be checked here: which outputs exist
+        is only known once a file has been analysed.
+        """
+        parameters = []
+        lines = self.parameters_edit.toPlainText().splitlines()
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            name, equals, expression = line.partition("=")
+            name = name.strip()
+            try:
+                if not equals or not name:
+                    raise ValueError("Write it as 'name = formula'.")
+                if name in (p["name"] for p in parameters):
+                    raise ValueError(f"'{name}' is already a parameter.")
+                compile_parameter(
+                    expression, re.findall(r"[^\W\d]\w*", expression)
+                )
+            except ValueError as error:
+                raise ValueError(
+                    f"Parameter on line {number}: {error}"
+                ) from None
+            parameters.append({"name": name, "expression": expression.strip()})
+        if not parameters:
+            raise ValueError("Add at least one derived parameter.")
+        return parameters
+
+    def _apply_parameters_settings_to_ui(self, settings):
+        """Apply copied derived *settings* to the Parameters tab."""
+        stored = (settings.get(PARAMETERS_SETTINGS_KEY) or {}).get(
+            "parameters"
+        )
+        entries = [
+            entry
+            for entry in stored or []
+            if isinstance(entry, dict) and entry.get("expression")
+        ]
+        if not entries:
+            return
+        self.parameters_edit.setPlainText(
+            "\n".join(f"{e.get('name')} = {e['expression']}" for e in entries)
+        )
+        self.parameters_group.setChecked(True)
 
     def _on_mapping_output_changed(self):
         """Enable the frequency input only if an output selected needs it."""
@@ -5090,6 +5259,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             (self.components_group, self.components_export_controls),
             (self.mapping_group, self.mapping_export_controls),
             (self.fret_group, self.fret_export_controls),
+            (self.parameters_group, self.parameters_export_controls),
         ]
         for group, controls in export_specs:
             if group.isChecked() and (
@@ -5170,6 +5340,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         self._apply_mapping_settings_to_ui(settings)
         self._apply_selection_settings_to_ui(settings)
         self._apply_fret_settings_to_ui(settings)
+        self._apply_parameters_settings_to_ui(settings)
 
     def _apply_plot_settings_to_ui(self, settings):
         """Apply copied plot *settings* to the Plot Settings tab."""
@@ -5471,6 +5642,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             pipeline.mapping = self._collect_mapping()
         if self.fret_group.isChecked():
             pipeline.fret = self._collect_fret()
+        if self.parameters_group.isChecked():
+            pipeline.parameters = self._collect_parameters()
         if self.selection_group.isChecked():
             pipeline.selection = self._collect_selection()
         return pipeline
@@ -6142,6 +6315,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
     def _subfolder_for_layer(self, layer_name):
         """Return the analysis-tab *key* that produced ``layer_name``."""
         analysis = split_analysis_layer_name(layer_name)[1]
+        if parse_parameter_analysis_label(analysis) is not None:
+            return "parameters"
         if (
             parse_component_analysis_label(analysis) is not None
             or parse_concentration_analysis_label(analysis) is not None
@@ -6162,21 +6337,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         return None
 
     def _clean_layer_name(self, layer_name):
-        """Return the analysis label of *layer_name* (its bracketed tag).
-
-        A component-analysis layer yields ``"<component> fraction"`` and an
-        absolute-concentration layer ``"<component> concentration"``.
-        """
-        analysis = split_analysis_layer_name(layer_name)[1]
-        if analysis is None:
-            return layer_name
-        concentration = parse_concentration_analysis_label(analysis)
-        if concentration is not None:
-            return f"{concentration} concentration"
-        parsed = parse_component_analysis_label(analysis)
-        if parsed is not None:
-            return f"{parsed[1]} fraction"
-        return analysis
+        """Return the analysis label of *layer_name*: see :func:`output_label`."""
+        return output_label(layer_name)
 
     def _emit_file_outputs(
         self,
@@ -6387,6 +6549,11 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             ),
             ("phasor_mapping", pipeline.mapping, self.mapping_export_controls),
             ("fret", pipeline.fret, self.fret_export_controls),
+            (
+                "parameters",
+                pipeline.parameters,
+                self.parameters_export_controls,
+            ),
         ]
         for name, config, controls in specs:
             if config is None:

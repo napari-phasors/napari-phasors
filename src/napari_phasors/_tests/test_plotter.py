@@ -86,6 +86,7 @@ def test_phasor_plotter_without_layers(make_viewer_model, qtbot):
         "Components",
         "Phasor Mapping",
         "FRET",
+        "Parameters",
     ]
     assert hasattr(plotter, 'settings_tab')
     assert hasattr(plotter, 'phasor_mapping_tab')

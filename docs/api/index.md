@@ -116,6 +116,14 @@ This section documents the public Python API of napari-phasors.
    :undoc-members:
 ```
 
+### Parameters Tab
+
+```{eval-rst}
+.. automodule:: napari_phasors.parameters_tab
+   :members:
+   :undoc-members:
+```
+
 ### Batch Analysis
 
 ```{eval-rst}

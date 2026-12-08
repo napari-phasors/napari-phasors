@@ -94,6 +94,7 @@ from ._utils import (
     concentration_analysis_label,
     is_component_fit_label,
     make_section,
+    make_trash_button,
     parse_component_analysis_label,
     parse_concentration_analysis_label,
     phasor_layer_base_name,
@@ -122,22 +123,6 @@ COMPONENT_CARD_STYLE = (
     "}"
     "QFrame#componentCard QLineEdit {"
     "  font-weight: 600;"
-    "}"
-    "QPushButton#componentRemoveBtn {"
-    "  background: transparent;"
-    "  border: none;"
-    "  color: rgba(200, 200, 200, 0.7);"
-    "  font-size: 15px;"
-    "  font-weight: bold;"
-    "  padding: 0px;"
-    "  border-radius: 3px;"
-    "}"
-    "QPushButton#componentRemoveBtn:hover {"
-    "  color: #ff5555;"
-    "  background: rgba(255, 85, 85, 0.15);"
-    "}"
-    "QPushButton#componentRemoveBtn:disabled {"
-    "  color: rgba(128, 128, 128, 0.25);"
     "}"
 )
 
@@ -1354,10 +1339,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         select_button.setMenu(menu)
         row1.addWidget(select_button)
 
-        remove_button = QPushButton("×")
-        remove_button.setObjectName("componentRemoveBtn")
-        remove_button.setFixedSize(22, 22)
-        remove_button.setToolTip(f"Remove Component {idx + 1}.")
+        remove_button = make_trash_button(f"Remove Component {idx + 1}.")
         row1.addWidget(remove_button)
 
         card_layout.addLayout(row1)

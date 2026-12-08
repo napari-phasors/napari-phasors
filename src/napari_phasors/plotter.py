@@ -126,6 +126,7 @@ from .calibration_tab import CalibrationWidget
 from .components_tab import ComponentsWidget
 from .filter_tab import FilterWidget
 from .fret_tab import FretWidget
+from .parameters_tab import PARAMETER_LAYER_TAG, ParametersWidget
 from .phasor_mapping_tab import PhasorMappingWidget
 from .selection_tab import SelectionWidget
 
@@ -2226,6 +2227,7 @@ class PlotterWidget(QWidget):
         self._create_components_tab()
         self._create_phasor_mapping_tab()
         self._create_fret_tab()
+        self._create_parameters_tab()
         self._compact_analysis_tab_margins()
 
         # Connected last, so it runs after every tab has re-read its own
@@ -3844,6 +3846,7 @@ class PlotterWidget(QWidget):
             ),
             ("FRET", "fret_tab", "fret"),
             ("Components", "components_tab", "component_analysis"),
+            ("Parameters", "parameters_tab", "derived_parameters"),
             ("Selection", "selection_tab", "selections"),
         ]
 
@@ -3935,6 +3938,7 @@ class PlotterWidget(QWidget):
                 "phasor_mapping_tab",
                 "fret_tab",
                 "components_tab",
+                "parameters_tab",
                 "selection_tab",
             ]
 
@@ -3967,6 +3971,10 @@ class PlotterWidget(QWidget):
             self.fret_tab._on_image_layer_changed()
         if "selection_tab" in selected_tabs and hasattr(self, 'selection_tab'):
             self.selection_tab._on_image_layer_changed()
+        if "parameters_tab" in selected_tabs and hasattr(
+            self, 'parameters_tab'
+        ):
+            self.parameters_tab._on_image_layer_changed()
 
         current_tab_index = self.tab_widget.currentIndex()
         self._on_tab_changed(current_tab_index)
@@ -4509,6 +4517,11 @@ class PlotterWidget(QWidget):
             stats_idx = getattr(self, '_components_stats_page_idx', 0)
             hist_title = "Components Histogram"
             stats_title = "Components Statistics"
+        elif current_tab == getattr(self, 'parameters_tab', None):
+            hist_idx = self._parameters_hist_page_idx
+            stats_idx = self._parameters_stats_page_idx
+            hist_title = "Parameters Histogram"
+            stats_title = "Parameters Statistics"
         else:
             hist_idx = 0
             if (
@@ -4708,7 +4721,12 @@ class PlotterWidget(QWidget):
         analysis results, and re-feeding is only a re-bin of arrays already
         in memory, so this stays cheap during playback.
         """
-        for tab_attr in ('phasor_mapping_tab', 'components_tab', 'fret_tab'):
+        for tab_attr in (
+            'phasor_mapping_tab',
+            'components_tab',
+            'fret_tab',
+            'parameters_tab',
+        ):
             tab = getattr(self, tab_attr, None)
             if tab is None or not hasattr(tab, 'refresh_for_frame_change'):
                 continue
@@ -4748,7 +4766,12 @@ class PlotterWidget(QWidget):
     def _active_histogram_widget(self):
         """Return the histogram widget of the visible tab, if it has data."""
         current_tab = self.tab_widget.currentWidget()
-        for tab_attr in ('phasor_mapping_tab', 'components_tab', 'fret_tab'):
+        for tab_attr in (
+            'phasor_mapping_tab',
+            'components_tab',
+            'fret_tab',
+            'parameters_tab',
+        ):
             tab = getattr(self, tab_attr, None)
             if tab is not None and tab is current_tab:
                 histogram = getattr(tab, 'histogram_widget', None)
@@ -6686,6 +6709,28 @@ class PlotterWidget(QWidget):
             self.fret_tab._on_harmonic_changed
         )
 
+    def _create_parameters_tab(self):
+        """Create the Parameters tab, with its histogram and statistics."""
+        self.parameters_tab = ParametersWidget(self.viewer, parent=self)
+        self.tab_widget.addTab(self.parameters_tab, "Parameters")
+        self.parameters_histogram_dock_widget = HistogramDockWidget(
+            self.parameters_tab.histogram_widget,
+            title="Parameters Histogram & Statistics",
+        )
+        self._parameters_hist_page_idx = self._histogram_stack.addWidget(
+            self.parameters_histogram_dock_widget
+        )
+        self.parameters_statistics_dock_widget = StatisticsDockWidget(
+            self.parameters_tab.histogram_widget,
+            title="Parameters Statistics",
+        )
+        self._parameters_stats_page_idx = self._statistics_stack.addWidget(
+            self.parameters_statistics_dock_widget
+        )
+        self.parameters_histogram_dock_widget.link_statistics_dock(
+            self.parameters_statistics_dock_widget
+        )
+
     @property
     def harmonic(self):
         """Gets or sets the harmonic value from the harmonic spinbox.
@@ -7401,6 +7446,9 @@ class PlotterWidget(QWidget):
                         old_name, new_name
                     )
 
+            if hasattr(self, 'parameters_tab'):
+                self.parameters_tab.rename_layer(old_name, new_name)
+
             # Notify Filter Tab
             if (
                 hasattr(self, 'filter_tab')
@@ -7718,6 +7766,7 @@ class PlotterWidget(QWidget):
                 'phasor_component_fraction',
                 'phasor_mapping_output',
                 'phasor_fret_output',
+                PARAMETER_LAYER_TAG,
             )
         ):
             return True
@@ -7917,6 +7966,9 @@ class PlotterWidget(QWidget):
             else:
                 self.fret_tab._needs_update = True
 
+        if hasattr(self, 'parameters_tab'):
+            self.parameters_tab._on_image_layer_changed()
+
         self._notify_analysis_tabs_layer_selection_changed()
 
         # Only the visible tab was restored above; the others were torn down
@@ -7936,6 +7988,7 @@ class PlotterWidget(QWidget):
             'components_tab',
             'phasor_mapping_tab',
             'fret_tab',
+            'parameters_tab',
         ):
             tab = getattr(self, tab_name, None)
             callback = getattr(tab, 'on_layer_selection_changed', None)

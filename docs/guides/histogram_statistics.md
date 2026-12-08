@@ -54,9 +54,9 @@ Layers can be assigned to custom groups, and each group's data is pooled and sho
 
 Groups are stored on the analysed image layer itself, not on the derived output
 layer, so a grouping made in one place is the grouping everywhere: the
-Component, Phasor Mapping and FRET histograms, the grouped statistics, and the
-grouped contour and phasor-center modes of the **Plot Settings** tab all show
-the same groups. Because the group lives in the layer's settings it is also
+Component, Phasor Mapping, FRET and Parameters histograms, the grouped
+statistics, and the grouped contour and phasor-center modes of the **Plot
+Settings** tab all show the same groups. Because the group lives in the layer's settings it is also
 written to the OME-TIFF when the layer is saved, and comes back when the file
 is re-opened.
 
