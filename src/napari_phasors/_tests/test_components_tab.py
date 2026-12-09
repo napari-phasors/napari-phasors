@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.collections import LineCollection
+from matplotlib.image import AxesImage
 from napari.layers import Image, Labels
 from napari.utils.colormaps import AVAILABLE_COLORMAPS, Colormap
 from phasorpy.component import phasor_component_fraction
@@ -21,6 +22,7 @@ from napari_phasors._mapping_filters import (
     new_filter,
     serialize_filter_applies,
 )
+from napari_phasors._projection import linear_projection_fraction
 from napari_phasors._tests.test_plotter import (
     assert_run_row_is_pinned,
     create_image_layer_with_phasors,
@@ -804,12 +806,29 @@ def test_components_adding_and_removing_components(make_viewer_model, qtbot):
     comp.analysis_type_combo.setCurrentText("Linear Projection")
     assert comp.calculate_button.text() == "Display Component Fraction Images"
 
-    # Adding a component enables removal and leaves only Component Fit.
+    # Adding a component enables removal and switches to Component Fit;
+    # a Linear Projection that removes one of the three stays on offer.
     comp._add_component()
     assert len(comp.components) == 3
     assert comp.components[0].remove_button.isEnabled()
+    assert [
+        comp.analysis_type_combo.itemText(i)
+        for i in range(comp.analysis_type_combo.count())
+    ] == ["Component Fit", "Linear Projection"]
+    assert comp.analysis_type == "Component Fit"
+    assert comp.removed_component_box.isHidden()
+    comp.analysis_type_combo.setCurrentText("Linear Projection")
+    assert not comp.removed_component_box.isHidden()
+    assert comp.removed_component_combo.currentIndex() == 2
+    comp.components[0].name_edit.setText("Renamed")
+    assert comp.removed_component_combo.itemText(0) == "Renamed"
+    comp.components[0].name_edit.setText("")
+
+    # A fourth component leaves only Component Fit.
+    comp._add_component()
     assert comp.analysis_type_combo.count() == 1
     assert comp.analysis_type_combo.itemText(0) == "Component Fit"
+    comp._remove_component()
 
     # Removing brings it back to the minimum.
     comp._remove_component()
@@ -1010,7 +1029,7 @@ def test_components_three_component_fit(make_viewer_model, qtbot):
     comp_widget._on_component_coords_changed(1)
 
     comp_widget.components[2].g_edit.setText("0.8")
-    comp_widget.components[2].s_edit.setText("0.5")
+    comp_widget.components[2].s_edit.setText("0.2")
     comp_widget._on_component_coords_changed(2)
 
     # Should create polygon instead of line
@@ -1047,6 +1066,66 @@ def test_components_three_component_fit(make_viewer_model, qtbot):
     # The untouched layer must keep its (default) colormap, not reset.
     new_other = viewer.layers[other_layer.name]
     assert new_other.colormap.name == other_colormap
+
+    # A Linear Projection removing the third component measures the first
+    # two along their line, from pixels projected from the third.
+    comp_widget.analysis_type_combo.setCurrentText("Linear Projection")
+    assert comp_widget._projection_pair() == (0, 1)
+    comp_widget._run_analysis()
+    real, imag = layer.metadata["G"][0], layer.metadata["S"][0]
+    expected = linear_projection_fraction(
+        real, imag, [0.2, 0.5, 0.8], [0.1, 0.3, 0.2], 2
+    )
+    first_name = comp_widget._fraction_layer_name(
+        "Component 1", layer.name, fit=False
+    )
+    np.testing.assert_allclose(
+        viewer.layers[first_name].data, expected, equal_nan=True
+    )
+    # The triangle is filled with the fraction layer's colormap, and the
+    # two measured components take its ends.
+    assert isinstance(comp_widget.component_polygon, AxesImage)
+    colors = comp_widget._get_component_colors_for_count(3)
+    assert colors[2] == comp_widget.default_component_color
+    assert comp_widget._component_filter_params(0)["removed_component"] == 2
+    assert (
+        layer.metadata["settings"]["component_analysis"]["removed_component"]
+        == 2
+    )
+
+    # Removing the first component instead measures the other two; the
+    # first one's layer goes, its colormap and contrast now drive the plot.
+    comp_widget.removed_component_combo.setCurrentIndex(0)
+    assert comp_widget._projection_pair() == (1, 2)
+    comp_widget._run_analysis()
+    assert first_name not in viewer.layers
+    second_layer = viewer.layers[
+        comp_widget._fraction_layer_name("Component 2", layer.name, fit=False)
+    ]
+    assert comp_widget.comp1_fractions_layer is second_layer
+    assert comp_widget._linear_projection_component_names() == (
+        "Component 2",
+        "Component 3",
+    )
+    second_layer.contrast_limits = (0.1, 0.9)
+    assert list(comp_widget.colormap_contrast_limits) == [0.1, 0.9]
+    assert comp_widget._get_first_component_fraction_values().size > 0
+    comp_widget._reconnect_existing_fraction_layers(layer.name)
+    assert comp_widget.comp1_fractions_layer is second_layer
+
+    # Without the colormap, or with the fill off, the triangle is only
+    # outlined; the fill takes its own transparency.
+    comp_widget.projection_fill_alpha = 0.7
+    comp_widget.draw_line_between_components()
+    assert comp_widget.component_polygon.get_alpha() == 0.7
+    comp_widget.show_colormap_line = False
+    comp_widget.draw_line_between_components()
+    assert not isinstance(comp_widget.component_polygon, AxesImage)
+    comp_widget.show_colormap_line = True
+    comp_widget.show_projection_fill = False
+    comp_widget.draw_line_between_components()
+    assert not isinstance(comp_widget.component_polygon, AxesImage)
+    comp_widget.show_projection_fill = True
 
     # Removing the last layer clears the drawn polygon.
     for fraction in list(comp_widget.fraction_layers):
@@ -2757,10 +2836,21 @@ def test_components_artists_and_plot_settings_dialog(make_viewer_model, qtbot):
     comp._open_plot_settings_dialog()
     comp.line_width = 5.0
     comp.line_alpha = 0.2
+    # The projection fill's switch and transparency are stored like the
+    # line's, and reset with them.
+    comp.projection_fill_checkbox.setChecked(False)
+    comp.projection_fill_transparency_spin.setValue(0.25)
+    line_settings = parent.layer_settings(layer)["component_analysis"][
+        "two_component_line_settings"
+    ]
+    assert line_settings["show_projection_fill"] is False
+    assert line_settings["projection_fill_alpha"] == pytest.approx(0.75)
     comp._reset_plot_settings()
     assert comp.line_width == 3.0
     assert comp.line_alpha == 1
     assert comp.show_colormap_line is True
+    assert comp.show_projection_fill is True
+    assert comp.projection_fill_alpha == pytest.approx(0.4)
 
     # Picking a valid color from the dialog updates the button, the stored
     # default color, and the persisted metadata setting.
@@ -4100,7 +4190,7 @@ def test_linear_projection_per_layer_failures(make_viewer_model, qtbot):
     with (
         patch("napari_phasors.components_tab.show_error", errors.append),
         patch(
-            "napari_phasors.components_tab.phasor_component_fraction",
+            "napari_phasors.components_tab.linear_projection_fraction",
             explode,
         ),
     ):

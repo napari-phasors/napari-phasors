@@ -18,7 +18,8 @@ The **Components** tab of the **Phasor Plot** widget lets you decompose phasor d
 
 Three analysis modes are available:
 
-- **Two-component fit projection**
+- **Two-component fit projection**, also available for three components by
+  removing one of them (see {ref}`three-component-projection`)
 - **Multi-component fit**
 - **Absolute concentration** of a two-component mixture, calibrated on a
   solution of known concentration
@@ -84,13 +85,64 @@ This mode is fast and intuitive for mixtures dominated by two endmembers.
 
 ### Fraction histogram overlay
 
-For a two-component Linear Projection, click **Edit Line Layout...** to open
+For a two-component Linear Projection, click **Edit Line Style...** to open
 the line and histogram settings, then enable **Overlay fraction histogram**.
 This draws a histogram of the first component's fraction directly on top of
 the line joining the two components, colored with the line's colormap, so the
 distribution of pixel fractions is visible alongside the line itself in the
 phasor plot. The histogram's height, transparency, and offset from the line
 can all be adjusted in the same dialog.
+
+(three-component-projection)=
+## Three-component linear projection
+
+With three components, **Linear Projection** measures how two of them share a
+pixel once the third is taken out. You choose which component to project
+from; the other two are measured along the line that joins them.
+
+1. Add a third component and place all three.
+2. Set **Analysis Method** to **Linear Projection**. Adding a third component
+   switches the method to **Component Fit**, so this is always an explicit
+   choice.
+3. Pick the component to take out in **Project from**, shown under the
+   method.
+4. Click **Display Component Fraction Images**.
+
+<video width="100%" autoplay loop muted playsinline poster="https://github.com/napari-phasors/napari-phasors-data/raw/main/gifs/three-component-projection.gif">
+  <source src="https://github.com/napari-phasors/napari-phasors-data/raw/main/videos/three-component-projection.mp4" type="video/mp4">
+</video>
+
+Each pixel is projected from that component, through the pixel, onto
+the line joining the other two. Where it lands on that line gives the fraction
+of the first remaining component relative to both remaining ones; the second
+one's is the complement. One fraction layer is created, named after the first
+remaining component, as in the two-component case.
+
+Every point on a line from the projected-from component to the line between the
+other two has the same fraction, so the projection ignores how much of the
+projected-from component a pixel has. On the phasor plot the triangle is filled with
+the fraction layer's colormap, contrast limits and gamma: each line from the
+projected-from component has a single color, the color its pixels have in the
+fraction image. Changing the layer's colormap or contrast recolors the
+triangle, and the two remaining components take the colormap's end colors.
+In **Edit Line Style...**, the **Projection colormap fill** group turns the
+fill off (leaving only the triangle's outline) and sets its transparency.
+
+| Pixel position | Fraction |
+|---|---|
+| On the line between the two remaining components | Same as a two-component Linear Projection of those two |
+| Anywhere on a line from the projected-from component | That of the point where the line meets the line between the other two |
+| On the line through the projected-from component parallel to the other two | Undefined (NaN): the projection never meets the line |
+
+Fractions outside the triangle are clipped to 0 and 1, as in the
+two-component case. The fraction histogram overlay, the fraction filters, the
+labels layers and the card colors all work as for two components, on the two
+remaining ones. The **Project from** choice is saved with the layer's settings and
+restored with them.
+
+Use this when the component you project from is a background or a species you do not
+want to quantify, and the question is how the other two are balanced. To get
+the absolute fraction of all three components, use **Component Fit**.
 
 ## Multi-component fit
 

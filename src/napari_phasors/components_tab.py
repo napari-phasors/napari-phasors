@@ -25,7 +25,6 @@ from napari.utils.notifications import show_error, show_info, show_warning
 from phasorpy.component import (
     phasor_component_concentration,
     phasor_component_fit,
-    phasor_component_fraction,
 )
 from phasorpy.lifetime import (
     phasor_from_lifetime,
@@ -80,6 +79,7 @@ from ._mapping_filters import (
     set_filters,
 )
 from ._parallel import parallel_map, parallel_rowwise
+from ._projection import linear_projection_fraction, projection_pair
 from ._settings_store import replace_keyed_entries, settings_equal
 from ._timelapse import slice_datasets
 from ._utils import (
@@ -756,6 +756,9 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         # Analysis type
         self.analysis_type = "Linear Projection"
+        # The component a three-component Linear Projection projects from.
+        self.removed_component = 2
+        self._options_count = 2
 
         # Current harmonic
         self.current_harmonic = 1
@@ -774,6 +777,10 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self.histogram_offset = 0.0
         self.histogram_alpha = 0.75
         self.component_histogram = None
+
+        # Colormap fill of a three-component projection's triangle
+        self.show_projection_fill = True
+        self.projection_fill_alpha = 0.4
 
         # Flag to prevent clearing lifetime when updating from lifetime
         self._updating_from_lifetime = False
@@ -903,6 +910,24 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         analysis_layout.addWidget(self.analysis_type_combo)
         analysis_layout.addStretch()
         analysis_box.layout().addLayout(analysis_layout)
+
+        # Which component a three-component Linear Projection removes.
+        self.removed_component_box = QWidget()
+        removed_layout = QHBoxLayout(self.removed_component_box)
+        removed_layout.setContentsMargins(0, 0, 0, 0)
+        removed_layout.addWidget(QLabel("Project from:"))
+        self.removed_component_combo = QComboBox()
+        self.removed_component_combo.setToolTip(
+            "Each pixel is projected from this component onto the line "
+            "between the other two, and its fraction measured along it."
+        )
+        self.removed_component_combo.currentIndexChanged.connect(
+            self._on_removed_component_changed
+        )
+        removed_layout.addWidget(self.removed_component_combo)
+        removed_layout.addStretch()
+        self.removed_component_box.setVisible(False)
+        analysis_box.layout().addWidget(self.removed_component_box)
         layout.addWidget(analysis_box)
 
         # Components section
@@ -1042,18 +1067,19 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         display_box, display_box_layout = make_section("Display settings")
 
         buttons_row = QHBoxLayout()
-        self.plot_settings_btn = QPushButton("Edit Line Layout...")
+        self.plot_settings_btn = QPushButton("Edit Line Style...")
         self.plot_settings_btn.clicked.connect(self._open_plot_settings_dialog)
         self.plot_settings_btn.setToolTip(
-            "Edit the layout of the line(s) between components."
+            "Edit the style of the line between components, the "
+            "projection fill and the fraction histogram overlay."
         )
         buttons_row.addWidget(self.plot_settings_btn)
 
         # Label style button
-        self.label_style_btn = QPushButton("Edit Component Name Layout...")
+        self.label_style_btn = QPushButton("Edit Component Name Style...")
         self.label_style_btn.clicked.connect(self._open_label_style_dialog)
         self.label_style_btn.setToolTip(
-            "Edit the layout of the component name labels in the plot."
+            "Edit the style of the component name labels in the plot."
         )
         buttons_row.addWidget(self.label_style_btn)
 
@@ -1984,6 +2010,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self._sync_component_histogram_toggles()
         self._refresh_editor_title()
         self._refresh_concentration_names()
+        self._refresh_removed_component_combo()
 
     def _get_default_components_settings(self):
         """Get default settings dictionary for components parameters."""
@@ -2005,6 +2032,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 'histogram_overlay_height': 0.3,
                 'histogram_offset': 0.0,
                 'histogram_alpha': 0.75,
+                'show_projection_fill': True,
+                'projection_fill_alpha': 0.4,
             },
             'two_components_label_settings': {
                 'fontsize': 10,
@@ -2048,6 +2077,12 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             )
             self.histogram_offset = line_settings.get('histogram_offset', 0.0)
             self.histogram_alpha = line_settings.get('histogram_alpha', 0.75)
+            self.show_projection_fill = line_settings.get(
+                'show_projection_fill', True
+            )
+            self.projection_fill_alpha = line_settings.get(
+                'projection_fill_alpha', 0.4
+            )
 
         label_settings = (
             settings.get('two_components_label_settings')
@@ -2247,6 +2282,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                     )
                     if index >= 0:
                         self.analysis_type_combo.setCurrentIndex(index)
+            removed = settings.get('removed_component')
+            self.removed_component = 2 if removed is None else int(removed)
 
             if 'last_analysis_harmonic' in settings:
                 last_harmonic = settings['last_analysis_harmonic']
@@ -2397,6 +2434,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                     )
                     if index >= 0:
                         self.analysis_type_combo.setCurrentIndex(index)
+            removed = settings.get('removed_component')
+            self.removed_component = 2 if removed is None else int(removed)
 
             if 'last_analysis_harmonic' in settings:
                 last_harmonic = settings['last_analysis_harmonic']
@@ -2507,12 +2546,19 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 )
 
                 if (
-                    analysis_type
-                    in ('Linear Projection', ABSOLUTE_CONCENTRATION)
-                    and len(components_created) == 2
-                ) or (
-                    analysis_type == 'Component Fit'
-                    and len(components_created) >= 2
+                    (
+                        analysis_type
+                        in ('Linear Projection', ABSOLUTE_CONCENTRATION)
+                        and len(components_created) == 2
+                    )
+                    or (
+                        analysis_type == 'Linear Projection'
+                        and len(components_created) == 3
+                    )
+                    or (
+                        analysis_type == 'Component Fit'
+                        and len(components_created) >= 2
+                    )
                 ):
 
                     if (
@@ -2627,7 +2673,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 fraction_layer.events.gamma.connect(self._on_colormap_changed)
 
         if (
-            len(settings.get('components', {})) == 2
+            len(settings.get('components', {})) in (2, 3)
             and self.analysis_type == "Linear Projection"
         ) and self.comp1_fractions_layer is not None:
             self.fractions_colormap = (
@@ -2722,7 +2768,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return
 
         self.plot_dialog = QDialog(self)
-        self.plot_dialog.setWindowTitle("Component Line & Histogram Settings")
+        self.plot_dialog.setWindowTitle("Component Line Style")
         self.plot_dialog.setMinimumWidth(460)
         vbox = QVBoxLayout(self.plot_dialog)
 
@@ -2807,6 +2853,37 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         bottom_line_row.addLayout(color_row)
         line_layout.addLayout(bottom_line_row)
         vbox.addWidget(line_group)
+
+        # --- Three-component projection fill -------------------------------
+        fill_group = QGroupBox("Projection colormap fill")
+        fill_layout = QVBoxLayout(fill_group)
+        self.projection_fill_checkbox = QCheckBox(
+            "Fill the triangle with the fraction colormap"
+        )
+        self.projection_fill_checkbox.setChecked(self.show_projection_fill)
+        self.projection_fill_checkbox.setToolTip(
+            "Color every line from the projected-from component by the "
+            "fraction its pixels get. Applies to a three-component Linear "
+            "Projection while the colormap is overlaid."
+        )
+        self.projection_fill_checkbox.stateChanged.connect(
+            self._on_plot_setting_changed
+        )
+        fill_layout.addWidget(self.projection_fill_checkbox)
+        (
+            fill_transp_row,
+            self.projection_fill_transparency_slider,
+            self.projection_fill_transparency_spin,
+        ) = self._make_slider_spin_row(
+            "Transparency:",
+            0.0,
+            1.0,
+            1.0 - self.projection_fill_alpha,
+            2,
+            self._on_projection_fill_transparency_changed,
+        )
+        fill_layout.addLayout(fill_transp_row)
+        vbox.addWidget(fill_group)
 
         # --- Fraction histogram group --------------------------------------
         hist_group = QGroupBox("Fraction histogram overlay")
@@ -2933,14 +3010,24 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                     ABSOLUTE_CONCENTRATION,
                 ]
             )
+        elif num_components == 3:
+            self.analysis_type_combo.addItems(
+                ["Component Fit", "Linear Projection"]
+            )
+            if not self._updating_settings and self._options_count == 2:
+                # A third component turns the analysis into a fit, as it
+                # always has; the projection is an explicit choice.
+                current_selection = "Component Fit"
         else:
             self.analysis_type_combo.addItems(["Component Fit"])
+        self._options_count = num_components
 
         index = self.analysis_type_combo.findText(current_selection)
         if index >= 0:
             self.analysis_type_combo.setCurrentIndex(index)
 
         self.analysis_type = self.analysis_type_combo.currentText()
+        self._refresh_removed_component_combo()
 
     def _on_analysis_type_changed(self, analysis_type):
         """Handle analysis type change."""
@@ -2958,6 +3045,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.calculate_button.setText("Run Multi-Component Analysis")
 
         self._update_concentration_visibility()
+        self._refresh_removed_component_combo()
         self.draw_line_between_components()
         if was_concentration != self._is_concentration():
             # Fractions and concentrations are different quantities: the
@@ -2970,6 +3058,46 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             # a component.
             self._sync_filter_ui()
         self._refresh_run_button_if_ready()
+        self.request_autoupdate()
+
+    def _removed_component(self):
+        """Return the component a Linear Projection removes, or ``None``.
+
+        Only a Linear Projection of three components removes one.
+        """
+        if (
+            self.analysis_type != "Linear Projection"
+            or len(self._active_component_indices()) != 3
+        ):
+            return None
+        return self.removed_component
+
+    def _projection_pair(self):
+        """Return the indices of the two components a projection measures."""
+        return projection_pair(
+            len(self._active_component_indices()), self._removed_component()
+        )
+
+    def _refresh_removed_component_combo(self):
+        """Re-list the removed-component choices and show them if they apply."""
+        combo = self.removed_component_combo
+        combo.blockSignals(True)
+        combo.clear()
+        if len(self.components) == 3:
+            combo.addItems([self._component_display_name(i) for i in range(3)])
+            combo.setCurrentIndex(self.removed_component)
+        combo.blockSignals(False)
+        self.removed_component_box.setVisible(
+            self.analysis_type == "Linear Projection"
+            and len(self.components) == 3
+        )
+
+    def _on_removed_component_changed(self, index):
+        """Project from the newly chosen component."""
+        self.removed_component = index
+        self._update_component_colors()
+        self.draw_line_between_components()
+        self._sync_filter_ui()
         self.request_autoupdate()
 
     def _on_harmonic_changed(self, new_harmonic):
@@ -3189,6 +3317,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         default_histogram_overlay_height = 0.3
         default_histogram_offset = 0.0
         default_histogram_alpha = 0.75
+        default_projection_fill_alpha = 0.4
 
         self.show_colormap_line = default_show_colormap_line
         self.show_component_dots = default_show_component_dots
@@ -3208,6 +3337,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.fraction_histogram_checkbox.setChecked(
                 default_show_fraction_histogram
             )
+        if hasattr(self, 'projection_fill_checkbox'):
+            self.projection_fill_checkbox.setChecked(True)
 
         # Updating the spinboxes cascades to the linked sliders and their
         # value handlers, so this both refreshes the UI and re-applies state.
@@ -3218,6 +3349,10 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             ('histogram_height_spin', default_histogram_overlay_height),
             ('histogram_offset_spin', default_histogram_offset),
             ('histogram_transparency_spin', 1.0 - default_histogram_alpha),
+            (
+                'projection_fill_transparency_spin',
+                1.0 - default_projection_fill_alpha,
+            ),
         ):
             spin = getattr(self, attr, None)
             if spin is not None:
@@ -3312,6 +3447,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 self.show_fraction_histogram,
             )
 
+        if hasattr(self, 'projection_fill_checkbox'):
+            self.show_projection_fill = (
+                self.projection_fill_checkbox.isChecked()
+            )
+            self._update_components_setting_in_metadata(
+                'two_component_line_settings.show_projection_fill',
+                self.show_projection_fill,
+            )
+
         active_components = [
             c for c in self.components if c is not None and c.dot is not None
         ]
@@ -3374,6 +3518,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.draw_line_between_components()
             if self.parent_widget is not None:
                 self.parent_widget.canvas_widget.canvas.draw_idle()
+
+    def _on_projection_fill_transparency_changed(self, value):
+        """Handle changes to the triangle fill transparency."""
+        self.projection_fill_alpha = 1.0 - float(value)
+        self._update_components_setting_in_metadata(
+            'two_component_line_settings.projection_fill_alpha',
+            self.projection_fill_alpha,
+        )
+        self.draw_line_between_components()
 
     def _on_histogram_transparency_changed(self, value):
         """Handle changes to the histogram transparency (0=opaque, 1=clear)."""
@@ -3875,6 +4028,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             comp.name_label.setText(name if name else f"Component {idx + 1}")
         self._refresh_editor_title()
         self._refresh_concentration_names()
+        self._refresh_removed_component_combo()
 
     def _on_component_name_changed(self, idx: int):
         """Apply a committed component name (Enter pressed or focus lost)."""
@@ -4050,7 +4204,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         # Only handle comp1 layer (idx == 0) for two-component linear projection
         # Component fit creates individual fraction layers per component
-        if idx > 0 and self.analysis_type == "Linear Projection":
+        first = self._projection_pair()[0]
+        if idx != first and self.analysis_type == "Linear Projection":
             return
 
         old_display_name = old_name if old_name else f"Component {idx + 1}"
@@ -4077,7 +4232,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         ):
             return
         layer_obj.name = new_layer_name
-        if idx == 0:
+        if idx == first:
             self.comp1_fractions_layer = layer_obj
 
     def _create_component_at_coordinates(self, idx: int, x: float, y: float):
@@ -4432,6 +4587,21 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 num_components, len(self.components)
             )
 
+        removed = self._removed_component()
+        if (
+            num_components == 3
+            and removed is not None
+            and self.fractions_colormap is not None
+        ):
+            # The two measured components take the colormap ends, as a
+            # two-component projection's do; the removed one stays plain.
+            colors = [self.default_component_color] * 3
+            first, second = projection_pair(3, removed)
+            colors[first], colors[second] = (
+                self._get_component_colors_for_count(2)
+            )
+            return colors
+
         if num_components == 2:
             # Only use fractions colormap for Linear Projection mode
             if (
@@ -4641,8 +4811,9 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         self._remove_histogram_overlay()
 
+        removed = self._removed_component()
         try:
-            if len(active_components) >= 3:
+            if len(active_components) >= 3 and removed is None:
                 self._update_polygon()
                 components_tab_is_active = (
                     self.parent_widget is not None
@@ -4654,11 +4825,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 self.set_artists_visible(components_tab_is_active)
                 return
 
-            if not all(c.dot is not None for c in self.components[:2]):
+            first, second = self._projection_pair()
+            if not all(
+                c.dot is not None
+                for c in (self.components[first], self.components[second])
+            ):
                 return
 
-            x1_data, y1_data = self.components[0].dot.get_data()
-            x2_data, y2_data = self.components[1].dot.get_data()
+            x1_data, y1_data = self.components[first].dot.get_data()
+            x2_data, y2_data = self.components[second].dot.get_data()
             ox1, oy1 = x1_data[0], y1_data[0]
             ox2, oy2 = x2_data[0], y2_data[0]
 
@@ -4682,6 +4857,25 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 and self.comp1_fractions_layer is not None
                 and self.fractions_colormap is not None
             )
+
+            if (
+                removed is not None
+                and use_colormap
+                and self.show_projection_fill
+            ):
+                coords = [c.dot.get_data() for c in active_components]
+                self.component_polygon = draw_projection_triangle(
+                    ax,
+                    [x[0] for x, _ in coords],
+                    [y[0] for _, y in coords],
+                    removed,
+                    self.fractions_colormap,
+                    self.colormap_contrast_limits,
+                    getattr(self, 'fractions_gamma', 1.0),
+                    alpha=self.projection_fill_alpha,
+                )
+            elif removed is not None:
+                self._update_polygon()
 
             if use_colormap:
                 self._draw_colormap_line(ax, ox1, oy1, ox2, oy2)
@@ -4829,11 +5023,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         image layer analyzed for the first component so the overlay tracks the
         histogram widget's range slider, matching the merged fraction histogram.
         """
-        comp1_name = None
-        if self.components and self.components[0] is not None:
-            comp1_name = self.components[0].name_edit.text().strip()
-        if not comp1_name:
-            comp1_name = "Component 1"
+        comp1_name = self._component_display_name(self._projection_pair()[0])
 
         layers = self._get_fraction_layers_for_component(comp1_name)
         arrays = []
@@ -4938,7 +5128,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # per image, so update the gradient for ANY first-component layer -- not
         # only the specific one stored in ``comp1_fractions_layer`` (which would
         # otherwise leave the line stale when a different image's layer changes).
-        if comp_idx == 0:
+        first = self._projection_pair()[0]
+        if comp_idx == first:
             self.fractions_colormap = layer.colormap.colors
             self.colormap_contrast_limits = layer.contrast_limits
             self.fractions_gamma = layer.gamma
@@ -4962,8 +5153,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # replaces a colour picked on the card. A Linear Projection's one
         # colormap colours both of its components.
         recoloured = (
-            [0, 1]
-            if self.analysis_type == "Linear Projection" and comp_idx == 0
+            list(self._projection_pair())
+            if self.analysis_type == "Linear Projection" and comp_idx == first
             else [comp_idx]
         )
         for index in recoloured:
@@ -5024,7 +5215,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         # Keep the line gradient's contrast in sync for any first-component
         # fraction layer, not just the one stored in ``comp1_fractions_layer``.
-        if comp_idx == 0:
+        if comp_idx == self._projection_pair()[0]:
             self.colormap_contrast_limits = layer.contrast_limits
 
         contrast_limits = layer.contrast_limits
@@ -5118,7 +5309,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return
 
         name1, name2 = self._linear_projection_component_names()
-        if name1 is None or comp_idx != 0 or selected_component != name2:
+        if (
+            name1 is None
+            or comp_idx != self._projection_pair()[0]
+            or selected_component != name2
+        ):
             return
 
         limits = list(layer.contrast_limits)
@@ -5421,18 +5616,9 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self, expected_name, component_name, layer_name, idx
     ):
         """Find and reconnect to an existing fraction layer by various naming conventions."""
+        layer_obj = None
         if expected_name in self.viewer.layers:
-            if idx == 0:
-                self.comp1_fractions_layer = self.viewer.layers[expected_name]
-                self.comp1_fractions_layer.events.colormap.connect(
-                    self._on_colormap_changed
-                )
-                self.comp1_fractions_layer.events.contrast_limits.connect(
-                    self._on_contrast_limits_changed
-                )
-                self.comp1_fractions_layer.events.gamma.connect(
-                    self._on_colormap_changed
-                )
+            layer_obj = self.viewer.layers[expected_name]
         else:
             for candidate in (f"Component {idx + 1}", component_name):
                 layer_obj = self._find_fraction_layer_in_viewer(
@@ -5440,43 +5626,37 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 )
                 if layer_obj is not None:
                     layer_obj.name = expected_name
-
-                    if idx == 0:
-                        self.comp1_fractions_layer = layer_obj
-                        self.comp1_fractions_layer.events.colormap.connect(
-                            self._on_colormap_changed
-                        )
-                        self.comp1_fractions_layer.events.contrast_limits.connect(
-                            self._on_contrast_limits_changed
-                        )
-                        self.comp1_fractions_layer.events.gamma.connect(
-                            self._on_colormap_changed
-                        )
                     break
+        if layer_obj is None:
+            return
+        self.comp1_fractions_layer = layer_obj
+        layer_obj.events.colormap.connect(self._on_colormap_changed)
+        layer_obj.events.contrast_limits.connect(
+            self._on_contrast_limits_changed
+        )
+        layer_obj.events.gamma.connect(self._on_colormap_changed)
 
     def _reconnect_existing_fraction_layers(self, layer_name):
         """Reconnect to existing fraction layers if they exist."""
         layer = self.viewer.layers[layer_name]
 
-        comp1_name = "Component 1"
-
-        settings = self._read_component_settings(layer)
-        if (
-            settings is not None
-            and 'components' in settings
-            and len(settings['components']) > 0
-            and '0' in settings['components']
-        ):
-            comp1_name = (
-                settings['components']['0'].get('name') or "Component 1"
-            )
+        # The measured component of a projection: the first, unless one of
+        # three was removed.
+        settings = self._read_component_settings(layer) or {}
+        components = settings.get('components') or {}
+        first = projection_pair(
+            len(components), settings.get('removed_component')
+        )[0]
+        comp1_name = (components.get(str(first)) or {}).get(
+            'name'
+        ) or f"Component {first + 1}"
 
         comp1_fractions_layer_name = self._fraction_layer_name(
             comp1_name, layer_name, fit=False
         )
 
         self._find_and_reconnect_layer(
-            comp1_fractions_layer_name, comp1_name, layer_name, 0
+            comp1_fractions_layer_name, comp1_name, layer_name, first
         )
 
         if self.comp1_fractions_layer is not None:
@@ -6806,15 +6986,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
     def _filterable_components(self):
         """Return ``[(index, name, colour)]`` for components with a fraction.
 
-        A linear projection only ever produces the first two components'
-        fractions, so only those two can be filtered on; a fit produces one
-        per component.
+        A linear projection only ever produces the fractions of the two
+        components it measures, so only those two can be filtered on; a fit
+        produces one per component.
         """
         active = self._active_component_indices()
         if len(active) < 2:
             return []
         if self._fraction_method() == "Linear Projection":
-            active = active[:2]
+            active = list(self._projection_pair())
         colors = self._component_filter_colors()
         return [
             (
@@ -6844,16 +7024,20 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         active = self._active_component_indices()
 
         if self._fraction_method() == "Linear Projection":
-            if index not in active[:2]:
+            if index not in self._projection_pair():
                 return params
             coords_g, coords_s, _names = (
                 self._get_component_coords_for_harmonic(harmonic)
             )
-            if len(coords_g) < 2:
+            removed = self._removed_component()
+            count = 2 if removed is None else 3
+            if len(coords_g) < count:
                 return params
-            params['component_real'] = [float(v) for v in coords_g[:2]]
-            params['component_imag'] = [float(v) for v in coords_s[:2]]
+            params['component_real'] = [float(v) for v in coords_g[:count]]
+            params['component_imag'] = [float(v) for v in coords_s[:count]]
             params['harmonics'] = [int(harmonic)]
+            if removed is not None:
+                params['removed_component'] = int(removed)
             return params
 
         count = len(active)
@@ -7360,13 +7544,14 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             name = f"black to {color}"
             stops = [(0.0, 0.0, 0.0, 1.0), mcolors.to_rgba(color)]
         else:
-            if index > 1:
+            first, second = self._projection_pair()
+            if index not in (first, second):
                 return None
-            layers = self._get_all_layers_for_component(0)
+            layers = self._get_all_layers_for_component(first)
             current = np.asarray(layers[0].colormap.colors)
             ends = []
             # The second component sits at fraction 0, the first at 1.
-            for comp_idx, end in ((1, 0), (0, -1)):
+            for comp_idx, end in ((second, 0), (first, -1)):
                 if comp_idx in picked:
                     ends.append(mcolors.to_rgba(picked[comp_idx]))
                 else:
@@ -7381,7 +7566,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         Does nothing before the analysis has made the layers, or when they
         already show that colour.
         """
-        layer_idx = 0 if self.analysis_type == "Linear Projection" else index
+        layer_idx = (
+            self._projection_pair()[0]
+            if self.analysis_type == "Linear Projection"
+            else index
+        )
         layers = self._get_all_layers_for_component(layer_idx)
         if not layers:
             return
@@ -7723,6 +7912,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 comp_data['gs_harmonics'][harmonic_key]['lifetime'] = None
 
         settings['analysis_type'] = self.analysis_type
+        settings['removed_component'] = self._removed_component()
         if self._is_concentration():
             # The reference as measured for this run, so the layers can be
             # reanalysed without the reference layer.
@@ -7758,16 +7948,27 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         )
 
     def _run_linear_projection(self):
-        """Run linear projection for 2-component analysis on all selected layers."""
+        """Run linear projection on all selected layers.
+
+        Two components, or three with one removed: the fraction is then the
+        first remaining component's, measured after projecting each pixel
+        from the removed one.
+        """
         selected_layers = self.parent_widget.get_selected_layers()
         if not selected_layers:
             return
-        if not all(c.dot is not None for c in self.components[:2]):
+        active = self._active_component_indices()
+        if active not in ([0, 1], [0, 1, 2]):
             return
 
-        c1, c2 = self.components[:2]
-        component_real = (c1.dot.get_data()[0][0], c2.dot.get_data()[0][0])
-        component_imag = (c1.dot.get_data()[1][0], c2.dot.get_data()[1][0])
+        removed = self._removed_component()
+        c1 = self.components[self._projection_pair()[0]]
+        component_real = tuple(
+            self.components[i].dot.get_data()[0][0] for i in active
+        )
+        component_imag = tuple(
+            self.components[i].dot.get_data()[1][0] for i in active
+        )
 
         # The fraction maps are independent per layer and are the expensive
         # part, so they are all computed up front in a thread pool. Creating
@@ -7775,7 +7976,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         harmonic = getattr(self.parent_widget, 'harmonic', 1)
         fractions = parallel_map(
             lambda layer: self._compute_linear_projection_fraction(
-                layer, component_real, component_imag, harmonic
+                layer, component_real, component_imag, harmonic, removed
             ),
             selected_layers,
             on_error="collect",
@@ -7794,7 +7995,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             )
 
     def _compute_linear_projection_fraction(
-        self, layer, component_real, component_imag, harmonic
+        self, layer, component_real, component_imag, harmonic, removed=None
     ):
         """Return a layer's component-1 fraction map, or ``None``.
 
@@ -7827,8 +8028,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             real = g_array
             imag = s_array
 
-        return phasor_component_fraction(
-            real, imag, component_real, component_imag
+        return linear_projection_fraction(
+            real, imag, component_real, component_imag, removed
         )
 
     def _run_linear_projection_for_layer(
@@ -7847,13 +8048,14 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 component_real,
                 component_imag,
                 getattr(self.parent_widget, 'harmonic', 1),
+                self._removed_component(),
             )
             if fraction is None:
                 return
 
         fraction_comp1 = fraction
 
-        comp1_name = c1.name_edit.text().strip() or "Component 1"
+        comp1_name = self._component_display_name(c1.idx)
         comp1_fractions_layer_name = self._fraction_layer_name(
             comp1_name, layer.name, fit=False
         )
@@ -7887,8 +8089,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             contrast_limits = existing_layer.contrast_limits
             comp1_gamma = existing_layer.gamma
 
-        if comp1_colormap is None and '0' in settings.get('components', {}):
-            comp_data = settings['components']['0']
+        first_key = str(c1.idx)
+        if comp1_colormap is None and first_key in settings.get(
+            'components', {}
+        ):
+            comp_data = settings['components'][first_key]
             if harmonic_key in comp_data.get('gs_harmonics', {}):
                 harmonic_data = comp_data['gs_harmonics'][harmonic_key]
 
@@ -7911,6 +8116,14 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.viewer.layers.remove(
                 self.viewer.layers[comp1_fractions_layer_name]
             )
+        # Removing another component makes another the measured one; the
+        # previous one's projection no longer holds.
+        for index in self._active_component_indices():
+            stale = self._find_fraction_layer_in_viewer(
+                self._component_display_name(index), layer.name, fit=False
+            )
+            if index != c1.idx and stale is not None:
+                self.viewer.layers.remove(stale)
 
         comp1_selected_fractions_layer = Image(
             fraction_comp1,
@@ -7940,8 +8153,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 self.comp1_fractions_layer.colormap
             )
 
-            if '0' in settings['components']:
-                comp_data = settings['components']['0']
+            if first_key in settings['components']:
+                comp_data = settings['components'][first_key]
                 if harmonic_key not in comp_data['gs_harmonics']:
                     comp_data['gs_harmonics'][harmonic_key] = {}
 
@@ -8789,11 +9002,9 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return None, None
         if len(self.components) < 2:
             return None, None
-        c1, c2 = self.components[0], self.components[1]
-        if c1 is None or c2 is None:
-            return None, None
-        name1 = c1.name_edit.text().strip() or "Component 1"
-        name2 = c2.name_edit.text().strip() or "Component 2"
+        name1, name2 = (
+            self._component_display_name(i) for i in self._projection_pair()
+        )
         if name1 == name2:
             return None, None
         return name1, name2
@@ -9727,6 +9938,70 @@ def draw_fraction_histogram_overlay(
     return [im]
 
 
+def draw_projection_triangle(
+    ax,
+    reals,
+    imags,
+    removed,
+    colormap_colors,
+    contrast_limits=None,
+    gamma=1.0,
+    alpha=1.0,
+    resolution=300,
+):
+    """Fill the triangle of three components with their projected fraction.
+
+    Each point is coloured by the fraction :func:`linear_projection_fraction`
+    gives it with component *removed* taken out, in the fraction layer's
+    colormap, contrast limits and gamma, so the triangle reads like the
+    image. Returns the image artist.
+    """
+    reals = np.asarray(reals, dtype=float)
+    imags = np.asarray(imags, dtype=float)
+    extent = (reals.min(), reals.max(), imags.min(), imags.max())
+    grid_real, grid_imag = np.meshgrid(
+        np.linspace(extent[0], extent[1], resolution),
+        np.linspace(extent[2], extent[3], resolution),
+    )
+    values = linear_projection_fraction(
+        grid_real, grid_imag, reals, imags, removed
+    )
+    if len(colormap_colors) <= 32:
+        cmap = LinearSegmentedColormap.from_list(
+            "fractions_interp", colormap_colors, N=256
+        )
+    else:
+        cmap = ListedColormap(colormap_colors)
+    vmin, vmax = contrast_limits if contrast_limits is not None else (0, 1)
+    norm = (
+        PowerNorm(gamma, vmin=vmin, vmax=vmax)
+        if gamma not in (None, 1.0) and vmax > vmin
+        else mcolors.Normalize(vmin=vmin, vmax=vmax)
+    )
+    prev_xlim, prev_ylim = ax.get_xlim(), ax.get_ylim()
+    image = ax.imshow(
+        values,
+        extent=extent,
+        origin="lower",
+        aspect="auto",
+        cmap=cmap,
+        norm=norm,
+        alpha=alpha,
+        interpolation="bilinear",
+        zorder=9,
+    )
+    ax.set_xlim(prev_xlim)
+    ax.set_ylim(prev_ylim)
+    image.set_clip_path(
+        MplPolygon(
+            np.column_stack([reals, imags]),
+            closed=True,
+            transform=ax.transData,
+        )
+    )
+    return image
+
+
 def draw_components_overlay(
     ax,
     reals,
@@ -9804,11 +10079,36 @@ def draw_components_overlay(
         ]
 
     num_components = len(reals)
+    removed = settings.get("removed_component")
+    projected = (
+        analysis_type == "Linear Projection"
+        and num_components == 3
+        and removed is not None
+    )
+
+    filled = (
+        projected
+        and show_colormap_line
+        and fractions_colormap is not None
+        and settings.get("show_projection_fill", True)
+    )
 
     # 1. Draw lines or polygons first (so they are under the dots)
-    if num_components == 2:
-        ox1, oy1 = reals[0], imags[0]
-        ox2, oy2 = reals[1], imags[1]
+    if filled:
+        draw_projection_triangle(
+            ax,
+            reals,
+            imags,
+            removed,
+            fractions_colormap,
+            colormap_contrast_limits,
+            colormap_gamma,
+            alpha=settings.get("projection_fill_alpha", 0.4),
+        )
+    if num_components == 2 or projected:
+        first, second = projection_pair(num_components, removed)
+        ox1, oy1 = reals[first], imags[first]
+        ox2, oy2 = reals[second], imags[second]
 
         if line_offset != 0.0:
             vx = ox2 - ox1
@@ -9938,7 +10238,7 @@ def draw_components_overlay(
                 gamma=colormap_gamma,
             )
 
-    elif num_components >= 3:
+    if num_components >= 3 and not filled:
         vertices = [(reals[i], imags[i]) for i in range(num_components)]
         vertices.append((reals[0], imags[0]))
         codes = (

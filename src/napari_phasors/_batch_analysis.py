@@ -29,7 +29,7 @@ import numpy as np
 from napari.layers import Image, Labels
 from napari.utils.notifications import show_error, show_info, show_warning
 from phasorpy.cluster import phasor_cluster_gmm, phasor_cluster_kmeans
-from phasorpy.component import phasor_component_fit, phasor_component_fraction
+from phasorpy.component import phasor_component_fit
 from phasorpy.cursor import (
     mask_from_circular_cursor,
     mask_from_elliptic_cursor,
@@ -74,6 +74,7 @@ from qtpy.QtWidgets import (
 from superqt import QToggleSwitch
 
 from ._parallel import default_workers, items_for_memory, parallel_stream
+from ._projection import linear_projection_fraction, projection_pair
 from ._reader import extension_mapping, napari_get_reader
 from ._utils import (
     LIFETIME_OUTPUT_TYPES,
@@ -510,9 +511,10 @@ def _apply_component_fraction(layer, components):
 
     Two analysis types are supported, mirroring the interactive Components tab:
 
-    - ``"linear"`` (exactly 2 components): a linear-projection fraction via
-      :func:`phasorpy.component.phasor_component_fraction`, producing a single
-      fraction image for the first component.
+    - ``"linear"`` (2 components, or 3 with ``components["removed_component"]``
+      set): a linear-projection fraction via
+      :func:`napari_phasors._projection.linear_projection_fraction`, producing
+      the two measured components' fraction images.
     - ``"fit"`` (N components): a multi-component fit via
       :func:`phasorpy.component.phasor_component_fit`, producing one fraction
       image per component. Fitting more than 3 components needs more than one
@@ -557,37 +559,34 @@ def _apply_component_fraction(layer, components):
             return []
 
     if components["analysis_type"] == "linear":
-        fraction = phasor_component_fraction(
-            real, imag, component_real, component_imag
+        removed = components.get("removed_component")
+        first, second = projection_pair(len(names), removed)
+        fraction = linear_projection_fraction(
+            real, imag, component_real, component_imag, removed
         )
         # Linear projection returns the first component's fraction; the second
         # component's fraction is its complement. Export both so each gets its
-        # own image, statistics and histogram.
-        outputs = [
+        # own image, statistics and histogram. The second component's colormap
+        # is the inverse of the first so the two fraction images share the
+        # gradient of the component line.
+        return [
             _make_output_image(
-                fraction,
+                data,
                 analysis_layer_name(
-                    component_analysis_label(names[0]), layer.name
+                    component_analysis_label(names[index]), layer.name
                 ),
-                colormap=_cmap(0),
+                colormap=colormap,
                 contrast_limits=contrast,
             )
-        ]
-        if len(names) > 1:
-            # The second component's colormap is the inverse of the first so
-            # the two fraction images share the gradient of the component line.
-            outputs.append(
-                _make_output_image(
+            for index, data, colormap in (
+                (first, fraction, _cmap(first)),
+                (
+                    second,
                     1.0 - np.asarray(fraction),
-                    analysis_layer_name(
-                        component_analysis_label(names[1]),
-                        layer.name,
-                    ),
-                    colormap=_reversed_colormap(_cmap(0)),
-                    contrast_limits=contrast,
-                )
+                    _reversed_colormap(_cmap(first)),
+                ),
             )
-        return outputs
+        ]
 
     mean = layer.metadata.get("original_mean")
     if mean is None:
@@ -1220,6 +1219,9 @@ def default_component_line_style():
         "histogram_overlay_height": 0.3,
         "histogram_offset": 0.0,
         "histogram_alpha": 0.75,
+        # Colormap fill of a three-component projection's triangle.
+        "show_projection_fill": True,
+        "projection_fill_alpha": 0.4,
     }
 
 
@@ -2611,6 +2613,20 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         type_row.addWidget(self.analysis_type_combo, 1)
         inputs_layout.addLayout(type_row)
 
+        # Which of three components a Linear Projection removes.
+        self.removed_component_box = QWidget()
+        removed_row = QHBoxLayout(self.removed_component_box)
+        removed_row.setContentsMargins(0, 0, 0, 0)
+        removed_row.addWidget(QLabel("Project from:"))
+        self.removed_component_combo = QComboBox()
+        self.removed_component_combo.setToolTip(
+            "Each pixel is projected from this component onto the line "
+            "between the other two, and its fraction measured along it."
+        )
+        removed_row.addWidget(self.removed_component_combo, 1)
+        self.removed_component_box.setVisible(False)
+        inputs_layout.addWidget(self.removed_component_box)
+
         fh_row = QHBoxLayout()
         fh_row.addWidget(QLabel("Frequency (MHz):"))
         self.components_frequency_spin = QLineEdit()
@@ -2677,13 +2693,13 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
 
         overlay_row = QHBoxLayout()
         overlay_row.addWidget(QLabel("Phasor plot overlay:"))
-        line_style_btn = QPushButton("Edit line layout…")
+        line_style_btn = QPushButton("Edit line style…")
         line_style_btn.setToolTip(
             "Edit the dots and connecting line drawn between components in the "
             "exported phasor plot."
         )
         line_style_btn.clicked.connect(self._open_component_line_style_dialog)
-        label_style_btn = QPushButton("Edit component name layout…")
+        label_style_btn = QPushButton("Edit component name style…")
         label_style_btn.setToolTip(
             "Edit the component name labels drawn in the exported phasor plot."
         )
@@ -4424,11 +4440,20 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             entry["remove"].setEnabled(count > 2)
 
         current = self.analysis_type_combo.currentText()
+        offered = self.analysis_type_combo.count()
         self.analysis_type_combo.blockSignals(True)
         self.analysis_type_combo.clear()
         if count == 2:
             self.analysis_type_combo.addItems(
                 ["Linear Projection", "Component Fit", ABSOLUTE_CONCENTRATION]
+            )
+        elif count == 3:
+            if offered == 3:
+                # A third component turns the analysis into a fit, as in the
+                # Components tab; the projection is an explicit choice.
+                current = "Component Fit"
+            self.analysis_type_combo.addItems(
+                ["Component Fit", "Linear Projection"]
             )
         else:
             self.analysis_type_combo.addItems(["Component Fit"])
@@ -4617,8 +4642,27 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         if active and self._uses_concentration_layer():
             self._show_concentration_reference()
 
+    def _refresh_removed_component_combo(self):
+        """Name the removed-component choices, shown for a 3-way projection."""
+        combo = self.removed_component_combo
+        index = max(combo.currentIndex(), 0) if combo.count() else 2
+        combo.clear()
+        if len(self._component_rows) == 3:
+            combo.addItems(
+                [
+                    entry["name"].text().strip() or f"Component {i}"
+                    for i, entry in enumerate(self._component_rows, start=1)
+                ]
+            )
+            combo.setCurrentIndex(index)
+        self.removed_component_box.setVisible(
+            combo.count() == 3
+            and self.analysis_type_combo.currentText() == "Linear Projection"
+        )
+
     def _refresh_concentration_names(self):
-        """Name the two components in the concentration inputs."""
+        """Name the components in the method-specific inputs."""
+        self._refresh_removed_component_combo()
         combo = self.concentration_calibrated_combo
         names = [
             entry["name"].text().strip() or f"Component {index}"
@@ -4930,6 +4974,26 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         hist_form.addRow("Histogram transparency:", hist_transp_spin)
         vbox.addWidget(hist_group)
 
+        fill_group = QGroupBox("Projection colormap fill")
+        fill_form = QFormLayout(fill_group)
+        fill_cb = QCheckBox("Fill the triangle with the fraction colormap")
+        fill_cb.setChecked(style.get("show_projection_fill", True))
+        fill_cb.setToolTip(
+            "Color every line from the projected-from component by the "
+            "fraction its pixels get. Applies to a three-component Linear "
+            "Projection."
+        )
+        fill_form.addRow(fill_cb)
+        fill_transp_spin = QDoubleSpinBox()
+        fill_transp_spin.setRange(0.0, 1.0)
+        fill_transp_spin.setSingleStep(0.05)
+        fill_transp_spin.setDecimals(2)
+        fill_transp_spin.setValue(
+            1.0 - style.get("projection_fill_alpha", 0.4)
+        )
+        fill_form.addRow("Fill transparency:", fill_transp_spin)
+        vbox.addWidget(fill_group)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
@@ -4950,6 +5014,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
                 "histogram_overlay_height": hist_height_spin.value(),
                 "histogram_offset": hist_offset_spin.value(),
                 "histogram_alpha": 1.0 - hist_transp_spin.value(),
+                "show_projection_fill": fill_cb.isChecked(),
+                "projection_fill_alpha": 1.0 - fill_transp_spin.value(),
             }
 
     def _open_component_label_style_dialog(self):
@@ -5549,6 +5615,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             "histogram_overlay_height",
             "histogram_offset",
             "histogram_alpha",
+            "show_projection_fill",
+            "projection_fill_alpha",
         ):
             if key in line_settings:
                 self._component_line_style[key] = line_settings[key]
@@ -5604,6 +5672,9 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             index = self.analysis_type_combo.findText(analysis_type)
             if index >= 0:
                 self.analysis_type_combo.setCurrentIndex(index)
+        removed = component_analysis.get("removed_component")
+        if removed is not None:
+            self.removed_component_combo.setCurrentIndex(int(removed))
 
         concentration = component_analysis.get("concentration")
         if isinstance(concentration, dict):
@@ -5782,13 +5853,21 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
 
         count = len(self._component_rows)
         chosen = self.analysis_type_combo.currentText()
-        if count == 2 and chosen == "Linear Projection":
+        if count in (2, 3) and chosen == "Linear Projection":
             analysis_type = "linear"
         elif count == 2 and chosen == ABSOLUTE_CONCENTRATION:
             analysis_type = "concentration"
         else:
             analysis_type = "fit"
 
+        removed = (
+            self.removed_component_combo.currentIndex()
+            if analysis_type == "linear" and count == 3
+            else None
+        )
+        # The overlay is drawn in the measured component's colormap, the one
+        # its fraction image has.
+        first = projection_pair(count, removed)[0]
         contrast = self._contrast_value(self.components_contrast)
         config = {
             "analysis_type": analysis_type,
@@ -5798,9 +5877,10 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             "line_style": dict(self._component_line_style),
             "label_style": dict(self._component_label_style),
             "fractions_colormap": _colormap_color_list(
-                colormaps[0] if colormaps else "jet"
+                colormaps[first] if colormaps else "jet"
             ),
             "colormap_contrast_limits": contrast or (0.0, 1.0),
+            "removed_component": removed,
         }
 
         required = required_component_harmonics(count)
@@ -7680,11 +7760,12 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             component_real = component_real[0]
             component_imag = component_imag[0]
         try:
-            fraction = phasor_component_fraction(
+            fraction = linear_projection_fraction(
                 np.asarray(real),
                 np.asarray(imag),
                 component_real,
                 component_imag,
+                components.get("removed_component"),
             )
         except Exception:  # noqa: BLE001 - skip overlay if it can't compute
             return overlay
@@ -8302,6 +8383,7 @@ def _component_dot_colors(
     contrast_limits,
     show_colormap_line,
     default_color,
+    removed=None,
 ):
     """Return per-component dot colors matching the interactive Components tab.
 
@@ -8314,6 +8396,21 @@ def _component_dot_colors(
     count = len(colormap_names)
     if not show_colormap_line:
         return [default_color] * count
+
+    if analysis_type == "Linear Projection" and removed is not None:
+        # The two measured components take the colormap ends; the removed
+        # one is drawn plain.
+        colors = [default_color] * count
+        first, second = projection_pair(count, removed)
+        colors[first], colors[second] = _component_dot_colors(
+            analysis_type,
+            [colormap_names[first], colormap_names[second]],
+            fractions_colormap,
+            contrast_limits,
+            show_colormap_line,
+            default_color,
+        )
+        return colors
 
     if (
         analysis_type == "Linear Projection"
@@ -8460,6 +8557,7 @@ def _add_phasor_overlay(plot, overlay):
             contrast,
             line_style.get("show_colormap_line", True),
             line_style.get("default_component_color", "dimgray"),
+            components.get("removed_component"),
         )
         settings = {
             "analysis_type": analysis_type,
@@ -8494,6 +8592,13 @@ def _add_phasor_overlay(plot, overlay):
             "histogram_offset": line_style.get("histogram_offset", 0.0),
             "histogram_alpha": line_style.get("histogram_alpha", 0.75),
             "fraction_data": overlay.get("fraction_data"),
+            "removed_component": components.get("removed_component"),
+            "show_projection_fill": line_style.get(
+                "show_projection_fill", True
+            ),
+            "projection_fill_alpha": line_style.get(
+                "projection_fill_alpha", 0.4
+            ),
         }
         # Multi-harmonic fits store 2-D component arrays; the overlay draws a
         # single harmonic, so use the primary harmonic's locations.
