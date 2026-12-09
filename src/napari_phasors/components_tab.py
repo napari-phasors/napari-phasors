@@ -911,7 +911,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self.removed_component_box = QWidget()
         removed_layout = QHBoxLayout(self.removed_component_box)
         removed_layout.setContentsMargins(0, 0, 0, 0)
-        removed_layout.addWidget(QLabel("Removed component:"))
+        removed_layout.addWidget(QLabel("Project from:"))
         self.removed_component_combo = QComboBox()
         self.removed_component_combo.setToolTip(
             "Each pixel is projected from this component onto the line "

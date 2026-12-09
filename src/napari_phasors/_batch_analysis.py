@@ -2614,7 +2614,7 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         self.removed_component_box = QWidget()
         removed_row = QHBoxLayout(self.removed_component_box)
         removed_row.setContentsMargins(0, 0, 0, 0)
-        removed_row.addWidget(QLabel("Removed component:"))
+        removed_row.addWidget(QLabel("Project from:"))
         self.removed_component_combo = QComboBox()
         self.removed_component_combo.setToolTip(
             "Each pixel is projected from this component onto the line "
