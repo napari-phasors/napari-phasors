@@ -1113,11 +1113,19 @@ def test_components_three_component_fit(make_viewer_model, qtbot):
     comp_widget._reconnect_existing_fraction_layers(layer.name)
     assert comp_widget.comp1_fractions_layer is second_layer
 
-    # Without the colormap the triangle is only outlined.
+    # Without the colormap, or with the fill off, the triangle is only
+    # outlined; the fill takes its own transparency.
+    comp_widget.projection_fill_alpha = 0.7
+    comp_widget.draw_line_between_components()
+    assert comp_widget.component_polygon.get_alpha() == 0.7
     comp_widget.show_colormap_line = False
     comp_widget.draw_line_between_components()
     assert not isinstance(comp_widget.component_polygon, AxesImage)
     comp_widget.show_colormap_line = True
+    comp_widget.show_projection_fill = False
+    comp_widget.draw_line_between_components()
+    assert not isinstance(comp_widget.component_polygon, AxesImage)
+    comp_widget.show_projection_fill = True
 
     # Removing the last layer clears the drawn polygon.
     for fraction in list(comp_widget.fraction_layers):
@@ -2828,10 +2836,21 @@ def test_components_artists_and_plot_settings_dialog(make_viewer_model, qtbot):
     comp._open_plot_settings_dialog()
     comp.line_width = 5.0
     comp.line_alpha = 0.2
+    # The projection fill's switch and transparency are stored like the
+    # line's, and reset with them.
+    comp.projection_fill_checkbox.setChecked(False)
+    comp.projection_fill_transparency_spin.setValue(0.25)
+    line_settings = parent.layer_settings(layer)["component_analysis"][
+        "two_component_line_settings"
+    ]
+    assert line_settings["show_projection_fill"] is False
+    assert line_settings["projection_fill_alpha"] == pytest.approx(0.75)
     comp._reset_plot_settings()
     assert comp.line_width == 3.0
     assert comp.line_alpha == 1
     assert comp.show_colormap_line is True
+    assert comp.show_projection_fill is True
+    assert comp.projection_fill_alpha == pytest.approx(0.4)
 
     # Picking a valid color from the dialog updates the button, the stored
     # default color, and the persisted metadata setting.

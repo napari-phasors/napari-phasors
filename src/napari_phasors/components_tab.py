@@ -778,6 +778,10 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self.histogram_alpha = 0.75
         self.component_histogram = None
 
+        # Colormap fill of a three-component projection's triangle
+        self.show_projection_fill = True
+        self.projection_fill_alpha = 0.4
+
         # Flag to prevent clearing lifetime when updating from lifetime
         self._updating_from_lifetime = False
         self._updating_settings = False  # Flag to prevent recursive updates
@@ -1063,18 +1067,19 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         display_box, display_box_layout = make_section("Display settings")
 
         buttons_row = QHBoxLayout()
-        self.plot_settings_btn = QPushButton("Edit Line Layout...")
+        self.plot_settings_btn = QPushButton("Edit Line Style...")
         self.plot_settings_btn.clicked.connect(self._open_plot_settings_dialog)
         self.plot_settings_btn.setToolTip(
-            "Edit the layout of the line(s) between components."
+            "Edit the style of the line between components, the "
+            "projection fill and the fraction histogram overlay."
         )
         buttons_row.addWidget(self.plot_settings_btn)
 
         # Label style button
-        self.label_style_btn = QPushButton("Edit Component Name Layout...")
+        self.label_style_btn = QPushButton("Edit Component Name Style...")
         self.label_style_btn.clicked.connect(self._open_label_style_dialog)
         self.label_style_btn.setToolTip(
-            "Edit the layout of the component name labels in the plot."
+            "Edit the style of the component name labels in the plot."
         )
         buttons_row.addWidget(self.label_style_btn)
 
@@ -2027,6 +2032,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 'histogram_overlay_height': 0.3,
                 'histogram_offset': 0.0,
                 'histogram_alpha': 0.75,
+                'show_projection_fill': True,
+                'projection_fill_alpha': 0.4,
             },
             'two_components_label_settings': {
                 'fontsize': 10,
@@ -2070,6 +2077,12 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             )
             self.histogram_offset = line_settings.get('histogram_offset', 0.0)
             self.histogram_alpha = line_settings.get('histogram_alpha', 0.75)
+            self.show_projection_fill = line_settings.get(
+                'show_projection_fill', True
+            )
+            self.projection_fill_alpha = line_settings.get(
+                'projection_fill_alpha', 0.4
+            )
 
         label_settings = (
             settings.get('two_components_label_settings')
@@ -2755,7 +2768,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return
 
         self.plot_dialog = QDialog(self)
-        self.plot_dialog.setWindowTitle("Component Line & Histogram Settings")
+        self.plot_dialog.setWindowTitle("Component Line Style")
         self.plot_dialog.setMinimumWidth(460)
         vbox = QVBoxLayout(self.plot_dialog)
 
@@ -2840,6 +2853,37 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         bottom_line_row.addLayout(color_row)
         line_layout.addLayout(bottom_line_row)
         vbox.addWidget(line_group)
+
+        # --- Three-component projection fill -------------------------------
+        fill_group = QGroupBox("Projection colormap fill")
+        fill_layout = QVBoxLayout(fill_group)
+        self.projection_fill_checkbox = QCheckBox(
+            "Fill the triangle with the fraction colormap"
+        )
+        self.projection_fill_checkbox.setChecked(self.show_projection_fill)
+        self.projection_fill_checkbox.setToolTip(
+            "Color every line from the projected-from component by the "
+            "fraction its pixels get. Applies to a three-component Linear "
+            "Projection while the colormap is overlaid."
+        )
+        self.projection_fill_checkbox.stateChanged.connect(
+            self._on_plot_setting_changed
+        )
+        fill_layout.addWidget(self.projection_fill_checkbox)
+        (
+            fill_transp_row,
+            self.projection_fill_transparency_slider,
+            self.projection_fill_transparency_spin,
+        ) = self._make_slider_spin_row(
+            "Transparency:",
+            0.0,
+            1.0,
+            1.0 - self.projection_fill_alpha,
+            2,
+            self._on_projection_fill_transparency_changed,
+        )
+        fill_layout.addLayout(fill_transp_row)
+        vbox.addWidget(fill_group)
 
         # --- Fraction histogram group --------------------------------------
         hist_group = QGroupBox("Fraction histogram overlay")
@@ -3273,6 +3317,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         default_histogram_overlay_height = 0.3
         default_histogram_offset = 0.0
         default_histogram_alpha = 0.75
+        default_projection_fill_alpha = 0.4
 
         self.show_colormap_line = default_show_colormap_line
         self.show_component_dots = default_show_component_dots
@@ -3292,6 +3337,8 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.fraction_histogram_checkbox.setChecked(
                 default_show_fraction_histogram
             )
+        if hasattr(self, 'projection_fill_checkbox'):
+            self.projection_fill_checkbox.setChecked(True)
 
         # Updating the spinboxes cascades to the linked sliders and their
         # value handlers, so this both refreshes the UI and re-applies state.
@@ -3302,6 +3349,10 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             ('histogram_height_spin', default_histogram_overlay_height),
             ('histogram_offset_spin', default_histogram_offset),
             ('histogram_transparency_spin', 1.0 - default_histogram_alpha),
+            (
+                'projection_fill_transparency_spin',
+                1.0 - default_projection_fill_alpha,
+            ),
         ):
             spin = getattr(self, attr, None)
             if spin is not None:
@@ -3396,6 +3447,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 self.show_fraction_histogram,
             )
 
+        if hasattr(self, 'projection_fill_checkbox'):
+            self.show_projection_fill = (
+                self.projection_fill_checkbox.isChecked()
+            )
+            self._update_components_setting_in_metadata(
+                'two_component_line_settings.show_projection_fill',
+                self.show_projection_fill,
+            )
+
         active_components = [
             c for c in self.components if c is not None and c.dot is not None
         ]
@@ -3458,6 +3518,15 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             self.draw_line_between_components()
             if self.parent_widget is not None:
                 self.parent_widget.canvas_widget.canvas.draw_idle()
+
+    def _on_projection_fill_transparency_changed(self, value):
+        """Handle changes to the triangle fill transparency."""
+        self.projection_fill_alpha = 1.0 - float(value)
+        self._update_components_setting_in_metadata(
+            'two_component_line_settings.projection_fill_alpha',
+            self.projection_fill_alpha,
+        )
+        self.draw_line_between_components()
 
     def _on_histogram_transparency_changed(self, value):
         """Handle changes to the histogram transparency (0=opaque, 1=clear)."""
@@ -4789,7 +4858,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                 and self.fractions_colormap is not None
             )
 
-            if removed is not None and use_colormap:
+            if (
+                removed is not None
+                and use_colormap
+                and self.show_projection_fill
+            ):
                 coords = [c.dot.get_data() for c in active_components]
                 self.component_polygon = draw_projection_triangle(
                     ax,
@@ -4799,7 +4872,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
                     self.fractions_colormap,
                     self.colormap_contrast_limits,
                     getattr(self, 'fractions_gamma', 1.0),
-                    alpha=0.4 * self.line_alpha,
+                    alpha=self.projection_fill_alpha,
                 )
             elif removed is not None:
                 self._update_polygon()
@@ -10014,7 +10087,10 @@ def draw_components_overlay(
     )
 
     filled = (
-        projected and show_colormap_line and fractions_colormap is not None
+        projected
+        and show_colormap_line
+        and fractions_colormap is not None
+        and settings.get("show_projection_fill", True)
     )
 
     # 1. Draw lines or polygons first (so they are under the dots)
@@ -10027,7 +10103,7 @@ def draw_components_overlay(
             fractions_colormap,
             colormap_contrast_limits,
             colormap_gamma,
-            alpha=0.4 * line_alpha,
+            alpha=settings.get("projection_fill_alpha", 0.4),
         )
     if num_components == 2 or projected:
         first, second = projection_pair(num_components, removed)

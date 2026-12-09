@@ -1219,6 +1219,9 @@ def default_component_line_style():
         "histogram_overlay_height": 0.3,
         "histogram_offset": 0.0,
         "histogram_alpha": 0.75,
+        # Colormap fill of a three-component projection's triangle.
+        "show_projection_fill": True,
+        "projection_fill_alpha": 0.4,
     }
 
 
@@ -2690,13 +2693,13 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
 
         overlay_row = QHBoxLayout()
         overlay_row.addWidget(QLabel("Phasor plot overlay:"))
-        line_style_btn = QPushButton("Edit line layout…")
+        line_style_btn = QPushButton("Edit line style…")
         line_style_btn.setToolTip(
             "Edit the dots and connecting line drawn between components in the "
             "exported phasor plot."
         )
         line_style_btn.clicked.connect(self._open_component_line_style_dialog)
-        label_style_btn = QPushButton("Edit component name layout…")
+        label_style_btn = QPushButton("Edit component name style…")
         label_style_btn.setToolTip(
             "Edit the component name labels drawn in the exported phasor plot."
         )
@@ -4971,6 +4974,26 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
         hist_form.addRow("Histogram transparency:", hist_transp_spin)
         vbox.addWidget(hist_group)
 
+        fill_group = QGroupBox("Projection colormap fill")
+        fill_form = QFormLayout(fill_group)
+        fill_cb = QCheckBox("Fill the triangle with the fraction colormap")
+        fill_cb.setChecked(style.get("show_projection_fill", True))
+        fill_cb.setToolTip(
+            "Color every line from the projected-from component by the "
+            "fraction its pixels get. Applies to a three-component Linear "
+            "Projection."
+        )
+        fill_form.addRow(fill_cb)
+        fill_transp_spin = QDoubleSpinBox()
+        fill_transp_spin.setRange(0.0, 1.0)
+        fill_transp_spin.setSingleStep(0.05)
+        fill_transp_spin.setDecimals(2)
+        fill_transp_spin.setValue(
+            1.0 - style.get("projection_fill_alpha", 0.4)
+        )
+        fill_form.addRow("Fill transparency:", fill_transp_spin)
+        vbox.addWidget(fill_group)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
@@ -4991,6 +5014,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
                 "histogram_overlay_height": hist_height_spin.value(),
                 "histogram_offset": hist_offset_spin.value(),
                 "histogram_alpha": 1.0 - hist_transp_spin.value(),
+                "show_projection_fill": fill_cb.isChecked(),
+                "projection_fill_alpha": 1.0 - fill_transp_spin.value(),
             }
 
     def _open_component_label_style_dialog(self):
@@ -5590,6 +5615,8 @@ class BatchAnalysisWidget(PopoutWindowMixin, QWidget):
             "histogram_overlay_height",
             "histogram_offset",
             "histogram_alpha",
+            "show_projection_fill",
+            "projection_fill_alpha",
         ):
             if key in line_settings:
                 self._component_line_style[key] = line_settings[key]
@@ -8566,6 +8593,12 @@ def _add_phasor_overlay(plot, overlay):
             "histogram_alpha": line_style.get("histogram_alpha", 0.75),
             "fraction_data": overlay.get("fraction_data"),
             "removed_component": components.get("removed_component"),
+            "show_projection_fill": line_style.get(
+                "show_projection_fill", True
+            ),
+            "projection_fill_alpha": line_style.get(
+                "projection_fill_alpha", 0.4
+            ),
         }
         # Multi-harmonic fits store 2-D component arrays; the overlay draws a
         # single harmonic, so use the primary harmonic's locations.

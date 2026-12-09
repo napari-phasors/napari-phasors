@@ -292,8 +292,8 @@ if it is open), and sets the harmonic the analysis ran at.
 | Parameter | Description |
 |---|---|
 | **Range (image & histogram)** | Fraction range for the colormapped fraction images and histogram. Uncheck **Auto** to set fixed min/max limits; **Auto** pools a single range across every file so outputs are comparable. |
-| **Edit line layout…** | Style of the dots and connecting line drawn between components in the exported phasor plot. |
-| **Edit component name layout…** | Style of the component name labels drawn in the exported phasor plot. |
+| **Edit line style…** | Style of the dots and connecting line drawn between components in the exported phasor plot, the fraction histogram overlay, and the colormap fill of a three-component projection's triangle. |
+| **Edit component name style…** | Style of the component name labels drawn in the exported phasor plot. |
 
 ### Outputs
 

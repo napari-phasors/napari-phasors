@@ -85,7 +85,7 @@ This mode is fast and intuitive for mixtures dominated by two endmembers.
 
 ### Fraction histogram overlay
 
-For a two-component Linear Projection, click **Edit Line Layout...** to open
+For a two-component Linear Projection, click **Edit Line Style...** to open
 the line and histogram settings, then enable **Overlay fraction histogram**.
 This draws a histogram of the first component's fraction directly on top of
 the line joining the two components, colored with the line's colormap, so the
@@ -108,6 +108,10 @@ from; the other two are measured along the line that joins them.
    method.
 4. Click **Display Component Fraction Images**.
 
+<video width="100%" autoplay loop muted playsinline poster="https://github.com/napari-phasors/napari-phasors-data/raw/main/gifs/three-component-projection.gif">
+  <source src="https://github.com/napari-phasors/napari-phasors-data/raw/main/videos/three-component-projection.mp4" type="video/mp4">
+</video>
+
 Each pixel is projected from that component, through the pixel, onto
 the line joining the other two. Where it lands on that line gives the fraction
 of the first remaining component relative to both remaining ones; the second
@@ -121,6 +125,8 @@ the fraction layer's colormap, contrast limits and gamma: each line from the
 projected-from component has a single color, the color its pixels have in the
 fraction image. Changing the layer's colormap or contrast recolors the
 triangle, and the two remaining components take the colormap's end colors.
+In **Edit Line Style...**, the **Projection colormap fill** group turns the
+fill off (leaving only the triangle's outline) and sets its transparency.
 
 | Pixel position | Fraction |
 |---|---|

@@ -4291,9 +4291,27 @@ def test_draw_components_overlay_plain_line_and_polygon():
         ax,
         [0.1, 0.9, 0.5],
         [0.2, 0.5, 0.8],
-        settings={**projected, "fractions_colormap": ["blue", "red"]},
+        settings={
+            **projected,
+            "fractions_colormap": ["blue", "red"],
+            "projection_fill_alpha": 0.7,
+        },
     )
-    assert ax.images and not ax.patches
+    assert not ax.patches
+    assert ax.images[0].get_alpha() == 0.7
+    # With the fill switched off, only the outline is drawn.
+    draw_components_overlay(
+        ax,
+        [0.1, 0.9, 0.5],
+        [0.2, 0.5, 0.8],
+        settings={
+            **projected,
+            "fractions_colormap": ["blue", "red"],
+            "show_projection_fill": False,
+        },
+    )
+    assert len(ax.images) == 1 and ax.patches
+    ax.patches[0].remove()
     draw_components_overlay(
         ax,
         [0.1, 0.9, 0.5],
@@ -4583,6 +4601,10 @@ def test_component_style_dialogs_apply_on_accept(
     # Accepting writes the (default) values back into the style dicts.
     assert "line_width" in widget._component_line_style
     assert "fontsize" in widget._component_label_style
+    assert widget._component_line_style["show_projection_fill"] is True
+    assert widget._component_line_style[
+        "projection_fill_alpha"
+    ] == pytest.approx(0.4)
 
     # A rejected dialog leaves the styles untouched.
     before = dict(widget._component_line_style)
