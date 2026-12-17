@@ -3168,6 +3168,8 @@ class AutomaticClusteringWidget(QWidget):
             self.clear_button.setEnabled(False)
             self._clear_centroids()
             self.release_phasor_plot_coloring()
+            self.statistics_rows = []
+            _publish_selection_statistics(self.parent_widget)
 
         # Redraw canvas
         if self.parent_widget is not None:
@@ -4622,6 +4624,7 @@ class CursorSelectionWidget(QWidget):
         if not self._cursors:
             self._remove_selection_layer()
             self._selection_active = False
+            self._update_cursor_statistics()
         elif self._autoupdate_enabled:
             self._apply_selection()
         else:
@@ -4644,6 +4647,7 @@ class CursorSelectionWidget(QWidget):
         self._select_cursor(None)
         self._remove_selection_layer()
         self._selection_active = False
+        self._update_cursor_statistics()
         if self.parent_widget is not None:
             self.parent_widget.canvas_widget.canvas.draw_idle()
 
@@ -5080,6 +5084,7 @@ class CursorSelectionWidget(QWidget):
 
         selected_layers = self._get_selected_layers()
         if not selected_layers:
+            self._update_cursor_statistics()
             return
         primary_layer = selected_layers[0]
         selections = primary_layer.metadata.get("settings", {}).get(
@@ -5122,6 +5127,7 @@ class CursorSelectionWidget(QWidget):
                 )
         finally:
             self._apply_selection = original_apply
+        self._update_cursor_statistics()
 
         if self.parent_widget is not None:
             self.parent_widget.canvas_widget.canvas.draw_idle()

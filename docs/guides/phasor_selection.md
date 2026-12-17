@@ -127,6 +127,6 @@ The pixel counts and percentages shown in the cursor rows, the cluster table and
 | Color | Its color, as a hex code over a swatch of that color |
 | Layer | The image layer the row counts pixels in |
 | Pixels | Pixels of that layer inside the selection |
-| % Pixels | Their share of that layer's valid pixels at the current harmonic |
+| % Pixels | Their share of that layer's valid pixels at the current harmonic (for k-means, the harmonic it was clustered at) |
 
-The **Pixels** of one selection add up, across its rows, to the count shown in the Selection tab. Hidden cursors and manual classes, and cursors or clusters of another harmonic, are left out of the table. The table updates with every change to a selection, and switching the selection mode switches the table with it. Right-click for **Copy** and **Copy with Headers**, or use **Export Table as CSV** to save the rows.
+The **Pixels** of one selection add up, across its rows, to the count shown in the Selection tab. Hidden cursors and manual classes, and cursors or GMM clusters of another harmonic, are left out of the table. The table updates with every change to a selection, and switching the selection mode switches the table with it. Right-click for **Copy** and **Copy with Headers**, or use **Export Table as CSV** to save the rows.

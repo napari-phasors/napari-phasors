@@ -776,6 +776,7 @@ def test_cursor_rows_statistics_and_style(make_viewer_model, qtbot):
 
     # Removing a cursor leaves the remaining row's signals working.
     widget._clear_all_cursors()
+    assert parent.selection_statistics_widget.rows == []
     widget._add_cursor(g=0.4, s=0.3, radius=0.2)
     widget._add_cursor(g=0.6, s=0.2, radius=0.2)
     widget._remove_cursor(0)
@@ -1734,10 +1735,14 @@ def test_cursor_lifecycle_for_every_shape(make_viewer_model, qtbot):
         widget.clear_all_patches()
         widget._clear_all_cursors()
 
-        # With autoupdate enabled, adding a cursor applies the selection.
+        # With autoupdate enabled, adding a cursor applies the selection,
+        # and removing the last one empties the statistics table.
         widget._on_autoupdate_changed(True)
         widget._add_cursor(cursor_type=cursor_type)
         assert len(widget._cursors) == 1
+        assert parent.selection_statistics_widget.rows != []
+        widget._remove_cursor(0)
+        assert parent.selection_statistics_widget.rows == []
         widget._on_autoupdate_changed(False)
         widget._remove_selection_layer()
         widget._clear_all_cursors()
@@ -1832,8 +1837,10 @@ def test_automatic_clustering(make_viewer_model, qtbot):
     widget.num_clusters_spinbox.setValue(3)
     widget._apply_clustering()
     assert len(widget._clusters) > 0
+    assert widget.statistics_rows != []
     widget._clear_clusters()
     assert len(widget._clusters) == 0
+    assert widget.statistics_rows == []
     assert len(widget._ellipse_patches) == 0
     assert not widget.clear_button.isEnabled()
     assert widget.cluster_table.rowCount() == 0
