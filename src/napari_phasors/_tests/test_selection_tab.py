@@ -776,6 +776,7 @@ def test_cursor_rows_statistics_and_style(make_viewer_model, qtbot):
 
     # Removing a cursor leaves the remaining row's signals working.
     widget._clear_all_cursors()
+    assert parent.selection_statistics_widget.rows == []
     widget._add_cursor(g=0.4, s=0.3, radius=0.2)
     widget._add_cursor(g=0.6, s=0.2, radius=0.2)
     widget._remove_cursor(0)
@@ -1719,6 +1720,11 @@ def test_cursor_lifecycle_for_every_shape(make_viewer_model, qtbot):
         assert widget._cursors[0]["color"] != widget._cursors[1]["color"]
 
         widget._update_cursor_statistics()
+        assert widget.statistics_rows[0]["Description"].startswith(
+            {"circular": "Circular", "elliptic": "Elliptical"}.get(
+                cursor_type, "Polar"
+            )
+        )
         widget.on_harmonic_changed()
         widget._on_cursor_changed(widget._cursors[0])
         widget.redraw_all_patches()
@@ -1729,10 +1735,14 @@ def test_cursor_lifecycle_for_every_shape(make_viewer_model, qtbot):
         widget.clear_all_patches()
         widget._clear_all_cursors()
 
-        # With autoupdate enabled, adding a cursor applies the selection.
+        # With autoupdate enabled, adding a cursor applies the selection,
+        # and removing the last one empties the statistics table.
         widget._on_autoupdate_changed(True)
         widget._add_cursor(cursor_type=cursor_type)
         assert len(widget._cursors) == 1
+        assert parent.selection_statistics_widget.rows != []
+        widget._remove_cursor(0)
+        assert parent.selection_statistics_widget.rows == []
         widget._on_autoupdate_changed(False)
         widget._remove_selection_layer()
         widget._clear_all_cursors()
@@ -1800,6 +1810,12 @@ def test_automatic_clustering(make_viewer_model, qtbot):
         assert count_label.text() != "-"
         assert percentage_label.text() != "-"
         assert int(count_label.text()) >= 0
+        assert int(count_label.text()) == sum(
+            stat["Pixels"]
+            for stat in widget.statistics_rows
+            if stat["Selection"] == f"Cluster {row + 1}"
+        )
+    assert widget.statistics_rows[0]["Description"].startswith("GMM ellipse")
 
     # Statistics, recolouring and re-application paths.
     widget._update_cluster_statistics()
@@ -1821,8 +1837,10 @@ def test_automatic_clustering(make_viewer_model, qtbot):
     widget.num_clusters_spinbox.setValue(3)
     widget._apply_clustering()
     assert len(widget._clusters) > 0
+    assert widget.statistics_rows != []
     widget._clear_clusters()
     assert len(widget._clusters) == 0
+    assert widget.statistics_rows == []
     assert len(widget._ellipse_patches) == 0
     assert not widget.clear_button.isEnabled()
     assert widget.cluster_table.rowCount() == 0
@@ -1878,6 +1896,12 @@ def test_automatic_clustering(make_viewer_model, qtbot):
     assert widget.cluster_table.rowCount() == 3
     assert widget.cluster_table.isColumnHidden(2)
     assert widget.cluster_table.isColumnHidden(3)
+    kmeans_rows = parent.selection_statistics_widget.rows
+    assert kmeans_rows == widget.statistics_rows
+    assert [row["Pixels"] for row in kmeans_rows] == [
+        int(np.count_nonzero(labels == i)) for i in (1, 2, 3)
+    ]
+    assert kmeans_rows[0]["Description"].startswith("K-means centroid")
     assert widget.cluster_table.cellWidget(0, 2).text() == "-"
     counts = [
         int(widget.cluster_table.cellWidget(r, 5).text()) for r in range(3)
@@ -2271,7 +2295,7 @@ def test_labels_layer_visibility_on_tab_toggle(make_viewer_model, qtbot):
 
 
 def test_labels_layer_visibility_multi_layer_on_tab_toggle(
-    make_viewer_model, qtbot
+    make_viewer_model, qtbot, tmp_path
 ):
     """All selection layers across multiple layers are hidden when selection tab is hidden."""
     viewer = make_viewer_model()
@@ -2290,6 +2314,69 @@ def test_labels_layer_visibility_multi_layer_on_tab_toggle(
 
     widget.cursor_selection_widget._add_cursor()
     widget.cursor_selection_widget._apply_selection()
+
+    # The Selection tab shows its own statistics page: one row per layer
+    # for each cursor, whose pixels add up to the pooled count in the row.
+    # Layer 2 loses half its phasors, so its share is computed against its
+    # own valid pixels, not the pooled ones.
+    for key in ("G", "S"):
+        layer2.metadata[key] = layer2.metadata[key].copy()
+        layer2.metadata[key][..., : layer2.data.shape[-1] // 2] = np.nan
+    cursor = widget.cursor_selection_widget._cursors[0]
+    cursor["radius_spin"].setValue(2.0)
+    parent.tab_widget.setCurrentWidget(widget)
+    stats = parent.selection_statistics_widget
+    assert (
+        parent._statistics_stack.currentIndex()
+        == parent._selection_stats_page_idx
+    )
+    assert parent._statistics_title_label.text() == "Selection Statistics"
+    rows = stats.rows
+    assert [row["Layer"] for row in rows] == [layer1.name, layer2.name]
+    assert {row["Selection"] for row in rows} == {"Cursor 1"}
+    assert rows[0]["Description"].startswith("Circular: G=")
+    assert rows[0]["Color"] == cursor["color"].name()
+    assert rows[0]["Pixels"] > rows[1]["Pixels"] > 0
+    assert sum(row["Pixels"] for row in rows) == int(
+        cursor["count_label"].text()
+    )
+    for row, layer in zip(rows, (layer1, layer2), strict=True):
+        g = layer.metadata["G"]
+        g = g[0] if g.ndim > layer.data.ndim else g
+        assert np.isclose(
+            row["% Pixels"], 100 * row["Pixels"] / np.isfinite(g).sum()
+        )
+    table = stats.table
+    assert table.rowCount() == 2
+    assert table.horizontalHeaderItem(0).text() == "Layer"
+    assert table.item(1, 0).text() == layer2.name
+    assert table.item(0, 3).background().color() == cursor["color"]
+    assert table.item(0, 5).text().endswith("%")
+
+    # The export writes the rows on screen.
+    csv_path = tmp_path / "selection_stats"
+    with patch(
+        "napari_phasors.selection_tab.QFileDialog.getSaveFileName",
+        return_value=(str(csv_path), ""),
+    ):
+        stats.export_csv_button.click()
+    lines = (tmp_path / "selection_stats.csv").read_text().splitlines()
+    assert lines[0] == ",".join(stats.COLUMNS)
+    assert len(lines) == 3
+    with patch(
+        "napari_phasors.selection_tab.QFileDialog.getSaveFileName",
+        return_value=("", ""),
+    ):
+        stats.export_csv_button.click()
+
+    # With no layer selected the rows are cleared.
+    parent.image_layers_checkable_combobox.setCheckedItems([])
+    widget.cursor_selection_widget._update_cursor_statistics()
+    assert stats.rows == []
+    parent.image_layers_checkable_combobox.setCheckedItems(
+        [layer1.name, layer2.name]
+    )
+    parent._process_layer_selection_change()
 
     cursor1_name = analysis_layer_name("Cursor Selection", layer1.name)
     cursor2_name = analysis_layer_name("Cursor Selection", layer2.name)
@@ -2312,6 +2399,13 @@ def test_labels_layer_visibility_multi_layer_on_tab_toggle(
 
     man1_name = analysis_layer_name("MANUAL SELECTION #1", layer1.name)
     man2_name = analysis_layer_name("MANUAL SELECTION #1", layer2.name)
+    # Switching mode swaps the table to the manual classes, per layer.
+    rows = stats.rows
+    assert {row["Selection"] for row in rows} == {"Selection 1"}
+    assert [row["Layer"] for row in rows] == [layer1.name, layer2.name]
+    assert rows[0]["Description"] == "Manual: MANUAL SELECTION #1"
+    sel = widget._manual_selections[0]
+    assert sum(row["Pixels"] for row in rows) == int(sel["count_label"].text())
     assert man1_name in viewer.layers
     assert man2_name in viewer.layers
     assert viewer.layers[man1_name].visible is True
@@ -2421,7 +2515,8 @@ def test_cursor_visibility_toggle(make_viewer_model, qtbot):
     widget._cursors[1]["visibility_button"].click()
     assert set(np.unique(labels_layer.data)) == {0, 1}
     assert int(np.count_nonzero(labels_layer.data)) == cursor0_mask_count
-    # Hidden cursor's statistics are blanked.
+    # Hidden cursor's statistics are blanked, and it has no table rows.
+    assert {row["Selection"] for row in widget.statistics_rows} == {"Cursor 1"}
     assert widget._cursors[1]["count_label"].text() == "-"
     assert widget._cursors[1]["percentage_label"].text() == "-"
     # Show it again -> id 2 returns.

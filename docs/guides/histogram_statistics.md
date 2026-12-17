@@ -122,6 +122,7 @@ The **Statistics** dock panel, linked to the histogram, displays per-layer (and 
 - Component fractions (component analysis)
 - FRET efficiency or related metrics (FRET analysis)
 - Phasor center coordinates (if enabled)
+- Pixel counts and percentages of each cursor, cluster or manual selection in each layer, while the **Selection** tab is active (see {doc}`phasor_selection`)
 
 <video width="100%" autoplay loop muted playsinline poster="https://github.com/napari-phasors/napari-phasors-data/raw/main/gifs/table.gif">
   <source src="https://github.com/napari-phasors/napari-phasors-data/raw/main/videos/table.mp4" type="video/mp4">
@@ -153,7 +154,7 @@ The **Pixels** and **% Pixels** columns report the amount of valid data for each
 
 The denominator for the percentage calculation includes only the pixels that were **still valid** when the analysis ran—specifically, those retained after applying the intensity threshold, median filter, image mask, and any active criteria from the **Phasor Mapping** and **FRET** tabs. Group rows display the sum of pixel counts for the pooled layers.
 
-Right-clicking on the table provides **Copy**, **Copy with Headers**, and **Select All** options. The entire table can also be exported to CSV via the **Export Table as CSV** button.
+Each column starts wide enough to show its whole header; drag the edge of a header to resize a column, and the width is kept while the table updates. Right-clicking on the table provides **Copy**, **Copy with Headers**, and **Select All** options. The entire table can also be exported to CSV via the **Export Table as CSV** button.
 
 For time-lapse data the histogram follows the timepoint shown in the viewer,
 and the table switches to one row per timepoint with the displayed frame

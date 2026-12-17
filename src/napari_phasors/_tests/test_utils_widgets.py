@@ -510,9 +510,12 @@ def test_statistics_table_widget_columns_resizable(qtbot):
     for col in range(table.columnCount()):
         assert header.sectionResizeMode(col) == QHeaderView.Interactive
 
-    # Columns start at content-appropriate widths, not Qt's uniform default.
+    # Columns start at content-appropriate widths, not Qt's uniform default:
+    # their minimum, or wider when the header text needs it.
     assert table.columnWidth(0) == StatisticsTableWidget.COLUMN_WIDTHS["Name"]
-    assert table.columnWidth(1) == StatisticsTableWidget.DEFAULT_COLUMN_WIDTH
+    assert table.columnWidth(1) == max(
+        StatisticsTableWidget.DEFAULT_COLUMN_WIDTH, header.sectionSizeHint(1)
+    )
 
     # Can change column width programmatically and via header resizeSection
     table.setColumnWidth(0, 150)
@@ -536,6 +539,17 @@ def test_statistics_table_widget_columns_resizable(qtbot):
 
     table.setColumnWidth(2, 140)
     assert table.columnWidth(2) == 140
+
+    # A header longer than the default width starts wide enough to read.
+    table = StatisticsTableWidget()
+    qtbot.addWidget(table)
+    table.set_quantity_label("Lifetime (ns)")
+    table.update_statistics(datasets)
+    header = table.horizontalHeader()
+    assert table.columnWidth(1) > StatisticsTableWidget.DEFAULT_COLUMN_WIDTH
+    # The last column stretches over whatever room is left.
+    for col in range(table.columnCount() - 1):
+        assert table.columnWidth(col) >= header.sectionSizeHint(col)
 
 
 def test_statistics_table_widget_column_widths_follow_column_names(qtbot):
