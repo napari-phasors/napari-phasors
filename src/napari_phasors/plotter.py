@@ -128,7 +128,7 @@ from .filter_tab import FilterWidget
 from .fret_tab import FretWidget
 from .parameters_tab import PARAMETER_LAYER_TAG, ParametersWidget
 from .phasor_mapping_tab import PhasorMappingWidget
-from .selection_tab import SelectionWidget
+from .selection_tab import SelectionStatisticsWidget, SelectionWidget
 
 
 class _SameArrays:
@@ -2546,6 +2546,13 @@ class PlotterWidget(QWidget):
             self._export_phasor_center_statistics
         )
 
+        # Per-layer statistics of the Selection tab's cursors, clusters
+        # and manual classes.
+        self.selection_statistics_widget = SelectionStatisticsWidget()
+        self._selection_stats_page_idx = self._statistics_stack.addWidget(
+            self.selection_statistics_widget
+        )
+
         # Initialize phasor center UI visibility
         self._update_phasor_center_controls_visibility()
 
@@ -4494,8 +4501,9 @@ class PlotterWidget(QWidget):
         """Switch the shared histogram and statistics stacks to the active tab.
 
         For tabs without a histogram (Plot Settings, Calibration, Filter,
-        Selection) the empty placeholder page is shown with an informative
-        message.
+        Selection) the empty histogram page is shown; the Selection tab
+        still gets its own statistics page, listing every selection's pixels
+        layer by layer.
         """
         if current_tab == getattr(self, 'phasor_mapping_tab', None):
             hist_idx = getattr(self, '_phasor_map_hist_page_idx', 0)
@@ -4517,6 +4525,12 @@ class PlotterWidget(QWidget):
             stats_idx = getattr(self, '_components_stats_page_idx', 0)
             hist_title = "Components Histogram"
             stats_title = "Components Statistics"
+        elif current_tab == getattr(self, 'selection_tab', None):
+            hist_idx = 0
+            stats_idx = self._selection_stats_page_idx
+            hist_title = "Histogram"
+            stats_title = "Selection Statistics"
+            current_tab.refresh_statistics_table()
         elif current_tab == getattr(self, 'parameters_tab', None):
             hist_idx = self._parameters_hist_page_idx
             stats_idx = self._parameters_stats_page_idx

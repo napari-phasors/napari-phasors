@@ -29,6 +29,7 @@ from qtpy.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -42,6 +43,7 @@ from qtpy.QtWidgets import (
     QSpinBox,
     QStyle,
     QTableWidget,
+    QTableWidgetItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -56,6 +58,7 @@ from ._canvas import (
 from ._utils import (
     CollapsibleSection,
     CurrentPageStackedWidget,
+    StatisticsTableWidget,
     active_selection_region,
     analysis_layer_name,
     analysis_section_stylesheet,
@@ -67,6 +70,7 @@ from ._utils import (
     set_layer_visible,
     setup_primary_button,
     split_analysis_layer_name,
+    write_rows_to_csv,
 )
 
 #: Default outline of the cursors drawn on the phasor plot.
@@ -174,6 +178,106 @@ class ClickableFrame(QFrame):
         super().mousePressEvent(event)
 
 
+def selection_statistics_row(name, description, color, layer, count, total):
+    """Return one row of the Selection Statistics table.
+
+    ``total`` is the number of valid pixels of ``layer``, so ``% Pixels``
+    is the share of that layer alone rather than of every layer pooled.
+    """
+    return {
+        "Selection": name,
+        "Description": description,
+        "Color": color.name(),
+        "Layer": layer,
+        "Pixels": int(count),
+        "% Pixels": 100.0 * count / total if total else float("nan"),
+    }
+
+
+def _publish_selection_statistics(parent_widget):
+    """Show the active selection mode's rows in the statistics table."""
+    selection_tab = getattr(parent_widget, "selection_tab", None)
+    if selection_tab is not None:
+        selection_tab.refresh_statistics_table()
+
+
+class SelectionStatisticsWidget(QWidget):
+    """Statistics page listing each selection's pixels layer by layer.
+
+    The Selection tab pools every selected layer into one count per
+    cursor, cluster or manual class; this table splits those counts into
+    one row per (selection, layer), with the selection's description and
+    color alongside.
+    """
+
+    COLUMNS = [
+        "Selection",
+        "Description",
+        "Color",
+        "Layer",
+        "Pixels",
+        "% Pixels",
+    ]
+
+    def __init__(self, parent=None):
+        """Build the table and its CSV export button."""
+        super().__init__(parent)
+        self.setMinimumWidth(300)
+        self.rows = []
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(4, 4, 4, 4)
+        main_layout.setSpacing(2)
+
+        self.section = CollapsibleSection(
+            "Selection Statistics per Layer",
+            initially_collapsed=False,
+            text_color="white",
+        )
+        self.table = StatisticsTableWidget()
+        self.table.setColumnCount(len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setColumnWidth(1, 220)
+        self.section.add_widget(self.table)
+        main_layout.addWidget(self.section)
+
+        self.export_csv_button = QPushButton("Export Table as CSV")
+        self.export_csv_button.setMinimumWidth(140)
+        self.export_csv_button.setEnabled(False)
+        self.export_csv_button.clicked.connect(self._export_csv)
+        main_layout.addWidget(self.export_csv_button)
+
+        main_layout.addStretch()
+
+    def update_rows(self, rows):
+        """Show *rows*, as built by :func:`selection_statistics_row`."""
+        self.rows = list(rows)
+        self.table.setRowCount(len(self.rows))
+        for index, row in enumerate(self.rows):
+            for col, column in enumerate(self.COLUMNS):
+                value = row[column]
+                if column in StatisticsTableWidget.COUNT_COLUMNS:
+                    value = StatisticsTableWidget.format_statistic(
+                        column, value
+                    )
+                item = QTableWidgetItem(str(value))
+                if column == "Color":
+                    item.setBackground(QColor(row["Color"]))
+                self.table.setItem(index, col, item)
+        self.export_csv_button.setEnabled(bool(self.rows))
+
+    def _export_csv(self):
+        """Write the rows shown to a CSV file chosen by the user."""
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "Export Selection Statistics as CSV", "", "CSV Files (*.csv)"
+        )
+        if not file_path:
+            return
+        if not file_path.endswith(".csv"):
+            file_path += ".csv"
+        write_rows_to_csv(file_path, self.rows, float_format="{:.4f}")
+
+
 class SelectionWidget(QWidget):
     """
     Widget for interactive phasor selection using the cursor in napari.
@@ -201,6 +305,8 @@ class SelectionWidget(QWidget):
         super().__init__()
         self.parent_widget = parent
         self.viewer = viewer
+        #: Per-layer rows of the manual classes for the statistics table.
+        self.manual_statistics_rows = []
 
         # Main layout
         layout = QVBoxLayout(self)
@@ -860,79 +966,60 @@ class SelectionWidget(QWidget):
                     )
 
     def _update_manual_selection_statistics(self):
-        """Update count and percentage labels for each manual selection."""
+        """Update count and percentage labels and the per-layer table rows."""
+        self.manual_statistics_rows = []
         selected_layers = self._get_selected_layers()
-        if not selected_layers or not self.selection_id:
-            for sel in self._manual_selections:
-                sel["count_label"].setText("-")
-                sel["percentage_label"].setText("-")
-            return
+        harmonic = self.parent_widget.harmonic if self.parent_widget else 1
 
-        total_valid_pixels = 0
-        for layer in selected_layers:
-            g_array = layer.metadata.get("G")
-            s_array = layer.metadata.get("S")
-            harmonics_array = layer.metadata.get("harmonics")
-            if g_array is None or s_array is None:
+        # (name, selection map or None, valid pixels) of each layer with
+        # phasor data at this harmonic.
+        layers = []
+        for layer in selected_layers if self.selection_id else []:
+            g, s = CursorSelectionWidget._layer_harmonic_arrays(
+                layer, harmonic
+            )
+            if g is None:
                 continue
-            if harmonics_array is not None:
-                harmonics_array = np.atleast_1d(harmonics_array)
-                target_harmonic = (
-                    self.parent_widget.harmonic if self.parent_widget else 1
-                )
-                try:
-                    harmonic_idx = int(
-                        np.where(harmonics_array == target_harmonic)[0][0]
-                    )
-                except (IndexError, ValueError):
-                    continue
-            else:
-                harmonic_idx = 0
-            if g_array.ndim > layer.data.ndim:
-                g = g_array[harmonic_idx]
-                s = s_array[harmonic_idx]
-            else:
-                g = g_array
-                s = s_array
-            valid = self._frame_valid_mask(g, s)
-            total_valid_pixels += int(np.sum(valid))
-
-        if total_valid_pixels == 0:
-            for sel in self._manual_selections:
-                sel["count_label"].setText("-")
-                sel["percentage_label"].setText("-")
-            return
+            selection_map = (
+                layer.metadata.get("settings", {})
+                .get("selections", {})
+                .get("manual_selections", {})
+                .get(self.selection_id)
+            )
+            valid = int(np.sum(self._frame_valid_mask(g, s)))
+            layers.append((layer.name, selection_map, valid))
+        total_valid_pixels = sum(layer[2] for layer in layers)
 
         for sel in self._manual_selections:
-            if not sel.get("visible", True):
+            if total_valid_pixels == 0 or not sel.get("visible", True):
                 sel["count_label"].setText("-")
                 sel["percentage_label"].setText("-")
                 continue
 
             class_id = sel["class_id"]
             count = 0
-            for layer in selected_layers:
-                if (
-                    "settings" in layer.metadata
-                    and "selections" in layer.metadata["settings"]
-                    and "manual_selections"
-                    in layer.metadata["settings"]["selections"]
-                    and self.selection_id
-                    in layer.metadata["settings"]["selections"][
-                        "manual_selections"
-                    ]
-                ):
-                    s_map = layer.metadata["settings"]["selections"][
-                        "manual_selections"
-                    ][self.selection_id]
-                    count += int(np.sum(s_map == class_id))
-            percentage = (
-                (count / total_valid_pixels * 100)
-                if total_valid_pixels > 0
-                else 0.0
-            )
+            for name, selection_map, valid in layers:
+                layer_count = (
+                    0
+                    if selection_map is None
+                    else int(np.sum(selection_map == class_id))
+                )
+                count += layer_count
+                self.manual_statistics_rows.append(
+                    selection_statistics_row(
+                        f"Selection {class_id}",
+                        f"Manual: {self.selection_id}",
+                        sel["color"],
+                        name,
+                        layer_count,
+                        valid,
+                    )
+                )
             sel["count_label"].setText(str(count))
-            sel["percentage_label"].setText(f"{percentage:.1f}")
+            sel["percentage_label"].setText(
+                f"{count / total_valid_pixels * 100:.1f}"
+            )
+        _publish_selection_statistics(self.parent_widget)
 
     def _sync_manual_selections_from_layer(self):
         """Sync manual selection list with classes found in active layer."""
@@ -1119,6 +1206,22 @@ class SelectionWidget(QWidget):
                     self.parent_widget._clear_manual_selection_coloring()
                 self.parent_widget.plot(selection_id_data=None)
             self._manage_labels_layer_visibility(show_manual=False)
+        self.refresh_statistics_table()
+
+    def refresh_statistics_table(self):
+        """Show the active mode's per-layer rows in the statistics table."""
+        widget = getattr(
+            self.parent_widget, "selection_statistics_widget", None
+        )
+        if widget is None:
+            return
+        widget.update_rows(
+            (
+                self.cursor_selection_widget.statistics_rows,
+                self.automatic_clustering_widget.statistics_rows,
+                self.manual_statistics_rows,
+            )[self.selection_mode_combobox.currentIndex()]
+        )
 
     @property
     def selection_id(self):
@@ -1950,6 +2053,8 @@ class AutomaticClusteringWidget(QWidget):
 
         # Store cluster data: list of dicts with cluster info (one per cluster)
         self._clusters = []
+        #: Per-layer rows of the statistics table.
+        self.statistics_rows = []
         self._ellipse_patches = []
         self._centroid_artists = []
         self._phasors_selected_layer = None
@@ -2620,136 +2725,105 @@ class AutomaticClusteringWidget(QWidget):
                 self._create_or_update_labels_layer(layer, selection_map)
 
     def _update_cluster_statistics(self):
-        """Update the count and percentage columns in the cluster table."""
+        """Update the cluster table counts and the per-layer table rows."""
         if self.parent_widget is None:
             return
 
+        self.statistics_rows = []
         selected_layers = self._get_selected_layers()
         if not selected_layers:
+            _publish_selection_statistics(self.parent_widget)
             return
 
         if self._is_kmeans():
             self._update_kmeans_statistics(selected_layers)
+            _publish_selection_statistics(self.parent_widget)
             return
 
         current_harmonic = self.parent_widget.harmonic
 
-        # Calculate total valid pixels across all selected layers
-        total_valid_pixels = 0
+        # (name, g, s, valid pixels) of each layer with this harmonic.
+        layers = []
         for layer in selected_layers:
-            g_array = layer.metadata.get("G")
-            s_array = layer.metadata.get("S")
-            harmonics_array = layer.metadata.get("harmonics")
-
-            if g_array is None or s_array is None:
-                continue
-
-            # Extract correct harmonic if arrays are 3D
-            if harmonics_array is not None:
-                harmonics_array = np.atleast_1d(harmonics_array)
-                target_harmonic = current_harmonic
-                try:
-                    harmonic_idx = int(
-                        np.where(harmonics_array == target_harmonic)[0][0]
-                    )
-                except (IndexError, ValueError):
-                    continue
-            else:
-                harmonic_idx = 0
-
-            if g_array.ndim > layer.data.ndim:
-                g = g_array[harmonic_idx]
-                s = s_array[harmonic_idx]
-            else:
-                g = g_array
-                s = s_array
-
-            valid_pixels_mask = np.isfinite(g) & np.isfinite(s)
-            total_valid_pixels += np.sum(valid_pixels_mask)
-
-        if total_valid_pixels == 0:
-            # If no valid pixels, clear statistics
-            for table_row in range(self.cluster_table.rowCount()):
-                count_label = self.cluster_table.cellWidget(table_row, 5)
-                percentage_label = self.cluster_table.cellWidget(table_row, 6)
-                if count_label:
-                    count_label.setText("-")
-                if percentage_label:
-                    percentage_label.setText("-")
-            return
-
-        # Calculate statistics for each cluster
-        cluster_pixel_counts = {}
-        for cluster_idx, cluster in enumerate(self._clusters):
-            if cluster.get("harmonic", 1) != current_harmonic:
-                continue
-
-            count = 0
-            for layer in selected_layers:
-                g_array = layer.metadata.get("G")
-                s_array = layer.metadata.get("S")
-                harmonics_array = layer.metadata.get("harmonics")
-
-                if g_array is None or s_array is None:
-                    continue
-
-                # Extract correct harmonic if arrays are 3D
-                if harmonics_array is not None:
-                    harmonics_array = np.atleast_1d(harmonics_array)
-                    target_harmonic = current_harmonic
-                    try:
-                        harmonic_idx = int(
-                            np.where(harmonics_array == target_harmonic)[0][0]
-                        )
-                    except (IndexError, ValueError):
-                        continue
-                else:
-                    harmonic_idx = 0
-
-                if g_array.ndim > layer.data.ndim:
-                    g = g_array[harmonic_idx]
-                    s = s_array[harmonic_idx]
-                else:
-                    g = g_array
-                    s = s_array
-
-                # Calculate mask for this cluster
-                mask = mask_from_elliptic_cursor(
-                    g,
-                    s,
-                    cluster["g"],
-                    cluster["s"],
-                    radius=cluster["radius"],
-                    radius_minor=cluster["radius_minor"],
-                    angle=cluster["angle"],
-                )
-
-                count += np.sum(mask)
-
-            cluster_pixel_counts[cluster_idx] = count
-
-        # Update table with statistics
-        for table_row in range(self.cluster_table.rowCount()):
-            if table_row >= len(self._clusters):
-                break
-
-            count = cluster_pixel_counts.get(table_row, 0)
-            percentage = (
-                (count / total_valid_pixels * 100)
-                if total_valid_pixels > 0
-                else 0
+            g, s = CursorSelectionWidget._layer_harmonic_arrays(
+                layer, current_harmonic
             )
+            if g is None:
+                continue
+            valid = int(np.sum(np.isfinite(g) & np.isfinite(s)))
+            layers.append((layer.name, g, s, valid))
+        total_valid_pixels = sum(layer[3] for layer in layers)
 
+        # {cluster index: [pixels in each layer]}
+        layer_counts = {}
+        if total_valid_pixels:
+            for cluster_idx, cluster in enumerate(self._clusters):
+                if cluster.get("harmonic", 1) != current_harmonic:
+                    continue
+                layer_counts[cluster_idx] = [
+                    int(
+                        np.sum(
+                            mask_from_elliptic_cursor(
+                                g,
+                                s,
+                                cluster["g"],
+                                cluster["s"],
+                                radius=cluster["radius"],
+                                radius_minor=cluster["radius_minor"],
+                                angle=cluster["angle"],
+                            )
+                        )
+                    )
+                    for _, g, s, _ in layers
+                ]
+        self._set_cluster_statistics(layer_counts, layers)
+        _publish_selection_statistics(self.parent_widget)
+
+    def _set_cluster_statistics(self, layer_counts, layers):
+        """Fill the cluster table counts and the per-layer table rows.
+
+        ``layer_counts`` maps a cluster index to its pixel count in each of
+        ``layers``, a list of ``(name, ..., valid pixels)`` tuples whose
+        last item is the layer's valid pixel count.
+        """
+        total_valid_pixels = sum(layer[-1] for layer in layers)
+        for table_row in range(
+            min(self.cluster_table.rowCount(), len(self._clusters))
+        ):
             count_label = self.cluster_table.cellWidget(table_row, 5)
             percentage_label = self.cluster_table.cellWidget(table_row, 6)
-
-            if count_label:
-                count_label.setText(str(count))
-            if percentage_label:
-                percentage_label.setText(f"{percentage:.1f}")
+            if total_valid_pixels == 0:
+                count_label.setText("-")
+                percentage_label.setText("-")
+                continue
+            counts = layer_counts.get(table_row, [])
+            count = sum(counts)
+            count_label.setText(str(count))
+            percentage_label.setText(f"{count / total_valid_pixels * 100:.1f}")
+            cluster = self._clusters[table_row]
+            description = f"G={cluster['g']:.3f}, S={cluster['s']:.3f}"
+            if self._is_kmeans():
+                description = f"K-means centroid: {description}"
+            else:
+                description = (
+                    f"GMM ellipse: {description}, radii="
+                    f"{cluster['radius']:.3f}/{cluster['radius_minor']:.3f}"
+                )
+            # A cluster of another harmonic has no counts, hence no rows.
+            for layer, layer_count in zip(layers, counts, strict=False):
+                self.statistics_rows.append(
+                    selection_statistics_row(
+                        f"Cluster {table_row + 1}",
+                        description,
+                        cluster["color"],
+                        layer[0],
+                        layer_count,
+                        layer[-1],
+                    )
+                )
 
     def _update_kmeans_statistics(self, selected_layers):
-        """Fill the count and percentage columns from the k-means labels.
+        """Fill the statistics from the k-means labels.
 
         Percentages are relative to every valid pixel at the clustering
         harmonic, so they keep adding up to what is left after a cluster
@@ -2759,8 +2833,8 @@ class AutomaticClusteringWidget(QWidget):
             return
         harmonic = self._clusters[0]["harmonic"]
         n_ids = len(self._clusters) + 1
-        counts = np.zeros(n_ids, dtype=np.int64)
-        total_valid_pixels = 0
+        layers = []
+        per_layer = []
         for layer in selected_layers:
             selection_map = self._cluster_maps.get(layer.name)
             g, s = CursorSelectionWidget._layer_harmonic_arrays(
@@ -2772,25 +2846,20 @@ class AutomaticClusteringWidget(QWidget):
                 or g.shape != selection_map.shape
             ):
                 continue
-            total_valid_pixels += int(
-                np.count_nonzero(np.isfinite(g) & np.isfinite(s))
+            layers.append(
+                (
+                    layer.name,
+                    int(np.count_nonzero(np.isfinite(g) & np.isfinite(s))),
+                )
             )
-            counts += np.bincount(selection_map.ravel(), minlength=n_ids)[
-                :n_ids
-            ]
-
-        for table_row in range(
-            min(self.cluster_table.rowCount(), len(self._clusters))
-        ):
-            count_label = self.cluster_table.cellWidget(table_row, 5)
-            percentage_label = self.cluster_table.cellWidget(table_row, 6)
-            if total_valid_pixels == 0:
-                count_label.setText("-")
-                percentage_label.setText("-")
-                continue
-            count = int(counts[table_row + 1])
-            count_label.setText(str(count))
-            percentage_label.setText(f"{count / total_valid_pixels * 100:.1f}")
+            per_layer.append(
+                np.bincount(selection_map.ravel(), minlength=n_ids)[:n_ids]
+            )
+        layer_counts = {
+            index: [int(counts[index + 1]) for counts in per_layer]
+            for index in range(len(self._clusters))
+        }
+        self._set_cluster_statistics(layer_counts, layers)
 
     def _draw_centroids(self):
         """Draw a marker on each cluster center, if centroids are shown."""
@@ -3443,6 +3512,8 @@ class CursorSelectionWidget(QWidget):
 
         # Each cursor is a dict carrying both its data and its row widgets.
         self._cursors = []
+        #: Per-layer rows of the statistics table.
+        self.statistics_rows = []
         self._selected_cursors = []
         self._last_clicked_cursor = None
         self._phasors_selected_layer = None
@@ -4880,45 +4951,74 @@ class CursorSelectionWidget(QWidget):
         self._update_cursor_statistics()
 
     def _update_cursor_statistics(self):
-        """Update the count and percentage labels in each visible row."""
+        """Update each row's pooled counts and the per-layer table rows."""
         if self.parent_widget is None:
             return
+        self.statistics_rows = []
         selected_layers = self._get_selected_layers()
         if not selected_layers:
+            _publish_selection_statistics(self.parent_widget)
             return
 
         current_harmonic = self.parent_widget.harmonic
         current_harmonic_cursors = self._current_harmonic_cursors()
 
-        total_valid_pixels = 0
+        # (name, g, s, valid pixels) of each layer with this harmonic.
+        layers = []
         for layer in selected_layers:
             g, s = self._layer_harmonic_arrays(layer, current_harmonic)
             if g is None:
                 continue
-            total_valid_pixels += int(np.sum(np.isfinite(g) & np.isfinite(s)))
+            valid = int(np.sum(np.isfinite(g) & np.isfinite(s)))
+            layers.append((layer.name, g, s, valid))
+        total_valid_pixels = sum(layer[3] for layer in layers)
 
-        if total_valid_pixels == 0:
-            for cursor in current_harmonic_cursors:
-                cursor["count_label"].setText("-")
-                cursor["percentage_label"].setText("-")
-            return
-
-        for cursor in current_harmonic_cursors:
+        for number, cursor in enumerate(current_harmonic_cursors, start=1):
             # Hidden cursors are excluded from the selection, so report no
             # statistics for them.
-            if not cursor.get("visible", True):
+            if total_valid_pixels == 0 or not cursor.get("visible", True):
                 cursor["count_label"].setText("-")
                 cursor["percentage_label"].setText("-")
                 continue
+            description = self._cursor_description(cursor)
             count = 0
-            for layer in selected_layers:
-                g, s = self._layer_harmonic_arrays(layer, current_harmonic)
-                if g is None:
-                    continue
-                count += int(np.sum(self._cursor_mask(cursor, g, s)))
+            for name, g, s, valid in layers:
+                layer_count = int(np.sum(self._cursor_mask(cursor, g, s)))
+                count += layer_count
+                self.statistics_rows.append(
+                    selection_statistics_row(
+                        f"Cursor {number}",
+                        description,
+                        cursor["color"],
+                        name,
+                        layer_count,
+                        valid,
+                    )
+                )
             percentage = count / total_valid_pixels * 100
             cursor["count_label"].setText(str(count))
             cursor["percentage_label"].setText(f"{percentage:.1f}")
+        _publish_selection_statistics(self.parent_widget)
+
+    @staticmethod
+    def _cursor_description(cursor):
+        """Return the cursor's shape and parameters as one line of text."""
+        if cursor["type"] == "circular":
+            return (
+                f"Circular: G={cursor['g']:.3f}, S={cursor['s']:.3f}, "
+                f"radius={cursor['radius']:.3f}"
+            )
+        if cursor["type"] == "elliptic":
+            return (
+                f"Elliptical: G={cursor['g']:.3f}, S={cursor['s']:.3f}, "
+                f"radii={cursor['radius']:.3f}/{cursor['radius_minor']:.3f}, "
+                f"angle={cursor['angle']:.1f}°"
+            )
+        return (
+            f"Polar: phase {cursor['phase_min']:.1f}° to "
+            f"{cursor['phase_max']:.1f}°, modulation "
+            f"{cursor['modulation_min']:.3f} to {cursor['modulation_max']:.3f}"
+        )
 
     def _create_or_update_labels_layer(
         self, image_layer, selection_map, cursors_list

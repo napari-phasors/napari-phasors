@@ -122,6 +122,7 @@ The **Statistics** dock panel, linked to the histogram, displays per-layer (and 
 - Component fractions (component analysis)
 - FRET efficiency or related metrics (FRET analysis)
 - Phasor center coordinates (if enabled)
+- Pixel counts and percentages of each cursor, cluster or manual selection in each layer, while the **Selection** tab is active (see {doc}`phasor_selection`)
 
 <video width="100%" autoplay loop muted playsinline poster="https://github.com/napari-phasors/napari-phasors-data/raw/main/gifs/table.gif">
   <source src="https://github.com/napari-phasors/napari-phasors-data/raw/main/videos/table.mp4" type="video/mp4">
