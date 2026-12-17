@@ -2348,8 +2348,9 @@ def test_labels_layer_visibility_multi_layer_on_tab_toggle(
         )
     table = stats.table
     assert table.rowCount() == 2
-    assert table.item(1, 3).text() == layer2.name
-    assert table.item(0, 2).background().color() == cursor["color"]
+    assert table.horizontalHeaderItem(0).text() == "Layer"
+    assert table.item(1, 0).text() == layer2.name
+    assert table.item(0, 3).background().color() == cursor["color"]
     assert table.item(0, 5).text().endswith("%")
 
     # The export writes the rows on screen.

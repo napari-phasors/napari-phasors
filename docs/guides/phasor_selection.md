@@ -122,10 +122,10 @@ The pixel counts and percentages shown in the cursor rows, the cluster table and
 
 | Column | Description |
 |--------|-------------|
+| Layer | The image layer the row counts pixels in |
 | Selection | The cursor, cluster or manual class, numbered as in the Selection tab (*Cursor 1*, *Cluster 2*, *Selection 1*) |
 | Description | Its shape and parameters, for example *Circular: G=0.500, S=0.300, radius=0.100*, *GMM ellipse: ...*, *K-means centroid: ...* or the manual selection ID |
 | Color | Its color, as a hex code over a swatch of that color |
-| Layer | The image layer the row counts pixels in |
 | Pixels | Pixels of that layer inside the selection |
 | % Pixels | Their share of that layer's valid pixels at the current harmonic (for k-means, the harmonic it was clustered at) |
 

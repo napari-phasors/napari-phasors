@@ -7903,13 +7903,20 @@ class StatisticsTableWidget(QTableWidget):
     COUNT_COLUMN_STEMS = {"Pixels": "Pixels", "% Pixels": "%"}
     #: Column layout used when one row is shown per time-lapse frame.
     FRAME_COLUMNS = ["Frame", *COLUMNS]
-    #: Starting width per column; anything unlisted uses
+    #: Minimum starting width per column; anything unlisted uses
     #: :data:`DEFAULT_COLUMN_WIDTH`. Names are the widest content, frames
     #: the narrowest, and the last column stretches over the remainder.
-    COLUMN_WIDTHS = {"Name": 140, "Frame": 60, "Pixels": 80, "% Pixels": 80}
-    #: Starting width for the numeric statistic columns. The defaults add
-    #: up to a table that fits a narrow dock without a horizontal
-    #: scrollbar, and the stretching last column absorbs any extra width.
+    #: A column whose header text needs more room starts that much wider,
+    #: so no header is cut off.
+    COLUMN_WIDTHS = {
+        "Name": 140,
+        "Layer": 140,
+        "Description": 220,
+        "Frame": 60,
+        "Pixels": 80,
+        "% Pixels": 80,
+    }
+    #: Minimum starting width for the numeric statistic columns.
     DEFAULT_COLUMN_WIDTH = 70
     #: Background of the row for the frame currently on screen.
     CURRENT_FRAME_COLOR = QColor(74, 111, 165, 120)
@@ -7941,7 +7948,6 @@ class StatisticsTableWidget(QTableWidget):
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
         header.sectionResized.connect(self._on_section_resized)
-        self._apply_column_widths()
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionMode(QTableWidget.ExtendedSelection)
         self.setSelectionBehavior(QTableWidget.SelectItems)
@@ -7954,6 +7960,9 @@ class StatisticsTableWidget(QTableWidget):
             "border: 1px solid #555; font-size: 10px; }"
             "QTableWidget::item:selected { background: #4a6fa5; color: white; }"
         )
+        # After the style sheet, whose header font and border set how wide
+        # a header needs to be.
+        self._apply_column_widths()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
 
@@ -8190,6 +8199,13 @@ class StatisticsTableWidget(QTableWidget):
                     self.setItem(row, col, QTableWidgetItem(text))
                     col += 1
 
+    def set_columns(self, columns):
+        """Lay the table out with fixed *columns*, sized to fit their headers.
+
+        For tables that list their own columns rather than statistics.
+        """
+        self._apply_columns(columns)
+
     def _apply_columns(self, columns):
         """Switch the table to *columns*, leaving it alone if already set."""
         headers = self._display_headers(columns)
@@ -8222,21 +8238,26 @@ class StatisticsTableWidget(QTableWidget):
             self._user_column_widths[item.text()] = new_width
 
     def _apply_column_widths(self):
-        """Size every column, preferring a width the user chose."""
+        """Size every column, preferring a width the user chose.
+
+        Otherwise a column is as wide as its header text needs, and never
+        narrower than its entry in :data:`COLUMN_WIDTHS`.
+        """
+        header = self.horizontalHeader()
         self._applying_column_widths = True
         try:
             for index in range(self.columnCount()):
                 item = self.horizontalHeaderItem(index)
                 name = item.text() if item is not None else ""
-                self.setColumnWidth(
-                    index,
-                    self._user_column_widths.get(
-                        name,
+                width = self._user_column_widths.get(name)
+                if width is None:
+                    width = max(
                         self.COLUMN_WIDTHS.get(
                             name, self.DEFAULT_COLUMN_WIDTH
                         ),
-                    ),
-                )
+                        header.sectionSizeHint(index),
+                    )
+                self.setColumnWidth(index, width)
         finally:
             self._applying_column_widths = False
 

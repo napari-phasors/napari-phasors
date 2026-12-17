@@ -154,7 +154,7 @@ The **Pixels** and **% Pixels** columns report the amount of valid data for each
 
 The denominator for the percentage calculation includes only the pixels that were **still valid** when the analysis ran—specifically, those retained after applying the intensity threshold, median filter, image mask, and any active criteria from the **Phasor Mapping** and **FRET** tabs. Group rows display the sum of pixel counts for the pooled layers.
 
-Right-clicking on the table provides **Copy**, **Copy with Headers**, and **Select All** options. The entire table can also be exported to CSV via the **Export Table as CSV** button.
+Each column starts wide enough to show its whole header; drag the edge of a header to resize a column, and the width is kept while the table updates. Right-clicking on the table provides **Copy**, **Copy with Headers**, and **Select All** options. The entire table can also be exported to CSV via the **Export Table as CSV** button.
 
 For time-lapse data the histogram follows the timepoint shown in the viewer,
 and the table switches to one row per timepoint with the displayed frame

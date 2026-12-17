@@ -1580,8 +1580,7 @@ class PhasorCenterStatisticsWidget(QWidget):
             "Layer Centers", initially_collapsed=False, text_color="white"
         )
         self._layer_table = StatisticsTableWidget()
-        self._layer_table.setColumnCount(len(self.COLUMNS))
-        self._layer_table.setHorizontalHeaderLabels(self.COLUMNS)
+        self._layer_table.set_columns(self.COLUMNS)
         self.layer_stats_section.add_widget(self._layer_table)
         main_layout.addWidget(self.layer_stats_section)
 
@@ -1589,8 +1588,7 @@ class PhasorCenterStatisticsWidget(QWidget):
             "Group Centers", initially_collapsed=False, text_color="white"
         )
         self._group_table = StatisticsTableWidget()
-        self._group_table.setColumnCount(len(self.COLUMNS))
-        self._group_table.setHorizontalHeaderLabels(self.COLUMNS)
+        self._group_table.set_columns(self.COLUMNS)
         self.group_stats_section.add_widget(self._group_table)
         main_layout.addWidget(self.group_stats_section)
         self.group_stats_section.setVisible(False)

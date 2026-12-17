@@ -185,10 +185,10 @@ def selection_statistics_row(name, description, color, layer, count, total):
     is the share of that layer alone rather than of every layer pooled.
     """
     return {
+        "Layer": layer,
         "Selection": name,
         "Description": description,
         "Color": color.name(),
-        "Layer": layer,
         "Pixels": int(count),
         "% Pixels": 100.0 * count / total if total else float("nan"),
     }
@@ -211,10 +211,10 @@ class SelectionStatisticsWidget(QWidget):
     """
 
     COLUMNS = [
+        "Layer",
         "Selection",
         "Description",
         "Color",
-        "Layer",
         "Pixels",
         "% Pixels",
     ]
@@ -235,9 +235,7 @@ class SelectionStatisticsWidget(QWidget):
             text_color="white",
         )
         self.table = StatisticsTableWidget()
-        self.table.setColumnCount(len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
-        self.table.setColumnWidth(1, 220)
+        self.table.set_columns(self.COLUMNS)
         self.section.add_widget(self.table)
         main_layout.addWidget(self.section)
 
