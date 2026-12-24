@@ -50,6 +50,7 @@ from qtpy.QtWidgets import (
 )
 from superqt import QToggleSwitch
 
+from ._binning import histogram2d
 from ._canvas import PhasorCanvasWidget as CanvasWidget
 from ._mapping_filters import get_filters as get_mapping_filters
 from ._mapping_filters import rebuild_layer_from_filters
@@ -1926,6 +1927,10 @@ class PlotterWidget(QWidget):
         # data when only visual parameters (bins, colormap, etc.) change.
         self._features_cache = None
         self._features_cache_key = None
+        # The part of the merged features each layer fills, and the merged
+        # features stacked into the ``(N, 2)`` array the artists plot.
+        self._features_layer_slices = {}
+        self._features_points = None
 
         # Track layer ids whose name/data events we've already wired up so
         # ``reset_layer_choices`` doesn't reconnect every layer on every
@@ -3989,20 +3994,21 @@ class PlotterWidget(QWidget):
         selected_layers = self.get_selected_layers()
         if not selected_layers:
             return
-        for layer in selected_layers:
-            settings = layer.metadata.get("settings", {})
-            if (
-                settings.get("calibrated", False)
-                and "calibration_phase" in settings
-                and "calibration_modulation" in settings
-                and not layer.metadata.get("calibration_applied", False)
-            ):
-                phi_zero = settings["calibration_phase"]
-                mod_zero = settings["calibration_modulation"]
-                self.calibration_tab._apply_phasor_transformation(
-                    layer.name, phi_zero, mod_zero
-                )
-                layer.metadata["calibration_applied"] = True
+        with self.calibration_tab.refreshing_once():
+            for layer in selected_layers:
+                settings = layer.metadata.get("settings", {})
+                if (
+                    settings.get("calibrated", False)
+                    and "calibration_phase" in settings
+                    and "calibration_modulation" in settings
+                    and not layer.metadata.get("calibration_applied", False)
+                ):
+                    phi_zero = settings["calibration_phase"]
+                    mod_zero = settings["calibration_modulation"]
+                    self.calibration_tab._apply_phasor_transformation(
+                        layer.name, phi_zero, mod_zero
+                    )
+                    layer.metadata["calibration_applied"] = True
 
     def _get_import_settings_groups(self):
         """Return the settings keys controlled by each importable tab."""
@@ -5498,6 +5504,33 @@ class PlotterWidget(QWidget):
             + ", ".join(key)
         )
 
+    def _pooled_phasor_center(self, layer_samples, layer_centers):
+        """Return the ``(g, s)`` center of the pooled samples of some layers.
+
+        Parameters
+        ----------
+        layer_samples : dict
+            ``{layer name: (mean, g, s)}`` flattened samples to pool.
+        layer_centers : dict
+            ``{layer name: (g, s)}`` centers computed so far. The center of a
+            single layer is taken from here instead of computed again.
+        """
+        if len(layer_samples) == 1:
+            center = layer_centers.get(next(iter(layer_samples)))
+            if center is not None:
+                return center
+
+        pooled_mean, pooled_g, pooled_s = (
+            np.concatenate(arrays)
+            for arrays in zip(*layer_samples.values(), strict=True)
+        )
+        center = self._compute_center_from_samples(
+            pooled_mean, pooled_g, pooled_s
+        )
+        if center is not None:
+            return center
+        return float(np.nanmean(pooled_g)), float(np.nanmean(pooled_s))
+
     def _update_phasor_centers(self):
         """Recompute the phasor center dots for the current selection.
 
@@ -5530,10 +5563,11 @@ class PlotterWidget(QWidget):
             if samples is None:
                 continue
             layer_samples[layer.name] = samples
-            mean_flat, g_flat, s_flat = samples
-            result = self._compute_center_from_samples(
-                mean_flat, g_flat, s_flat
-            )
+            if display_mode == "Merged" and layer_centers:
+                # Merged mode only draws the center of the pooled layers; the
+                # first one is enough to know that there is something to pool.
+                continue
+            result = self._compute_center_from_samples(*samples)
             if result is not None:
                 layer_centers[layer.name] = result
 
@@ -5548,26 +5582,7 @@ class PlotterWidget(QWidget):
         stats_group = {}
 
         if display_mode == "Merged":
-            pooled_mean = np.concatenate(
-                [samples[0] for samples in layer_samples.values()]
-            )
-            pooled_g = np.concatenate(
-                [samples[1] for samples in layer_samples.values()]
-            )
-            pooled_s = np.concatenate(
-                [samples[2] for samples in layer_samples.values()]
-            )
-
-            center = self._compute_center_from_samples(
-                pooled_mean,
-                pooled_g,
-                pooled_s,
-            )
-            if center is not None:
-                gc, sc = center
-            else:
-                gc = float(np.nanmean(pooled_g))
-                sc = float(np.nanmean(pooled_s))
+            gc, sc = self._pooled_phasor_center(layer_samples, layer_centers)
 
             color = self._phasor_center_color
             artist = ax.scatter(
@@ -5636,33 +5651,16 @@ class PlotterWidget(QWidget):
                 color = self._phasor_center_group_colors.get(
                     gid, default_tab10[(gid - 1) % len(default_tab10)][:3]
                 )
-                members = grouped[gid]
-                member_samples = [
-                    layer_samples[n] for n in members if n in layer_samples
-                ]
+                member_samples = {
+                    name: layer_samples[name]
+                    for name in grouped[gid]
+                    if name in layer_samples
+                }
                 if not member_samples:
                     continue
-
-                pooled_mean = np.concatenate(
-                    [samples[0] for samples in member_samples]
+                gc, sc = self._pooled_phasor_center(
+                    member_samples, layer_centers
                 )
-                pooled_g = np.concatenate(
-                    [samples[1] for samples in member_samples]
-                )
-                pooled_s = np.concatenate(
-                    [samples[2] for samples in member_samples]
-                )
-
-                center = self._compute_center_from_samples(
-                    pooled_mean,
-                    pooled_g,
-                    pooled_s,
-                )
-                if center is not None:
-                    gc, sc = center
-                else:
-                    gc = float(np.nanmean(pooled_g))
-                    sc = float(np.nanmean(pooled_s))
 
                 artist = ax.scatter(
                     [gc],
@@ -6558,7 +6556,9 @@ class PlotterWidget(QWidget):
         """Callback for white background checkbox change."""
         self._update_setting_in_metadata('white_background', bool(checked))
         if not self._updating_settings:
-            self.white_background = bool(checked)
+            self.plotter_inputs_widget.white_background_checkbox.setChecked(
+                bool(checked)
+            )
             self.set_axes_labels()
             self._update_plot_bg_color()
 
@@ -9220,6 +9220,13 @@ class PlotterWidget(QWidget):
         valid = np.isfinite(g_flat) & np.isfinite(s_flat)
         return g_flat[valid], s_flat[valid]
 
+    @staticmethod
+    def _extremes(values):
+        """Return the lowest and highest of *values*, or none if empty."""
+        if values.size == 0:
+            return values
+        return np.array([values.min(), values.max()])
+
     def _frame_histogram_reference(self):
         """Bin edges and count range shared by every frame of the stack.
 
@@ -9262,22 +9269,24 @@ class PlotterWidget(QWidget):
         if not per_layer:
             return None
 
-        pooled_g = []
-        pooled_s = []
+        extremes_g = []
+        extremes_s = []
         for g, s, _axis in per_layer:
             layer_g, layer_s = self._finite_gs(g, s)
-            pooled_g.append(layer_g)
-            pooled_s.append(layer_s)
+            extremes_g.append(self._extremes(layer_g))
+            extremes_s.append(self._extremes(layer_s))
 
-        pooled_g = np.concatenate(pooled_g)
-        pooled_s = np.concatenate(pooled_s)
-        if pooled_g.size == 0:
+        extremes_g = np.concatenate(extremes_g)
+        extremes_s = np.concatenate(extremes_s)
+        if extremes_g.size == 0:
             return None
 
         # Bin over the pooled cloud so the grid matches what "All timepoints"
-        # would draw, and stays put while stepping through frames.
-        _counts, x_edges, y_edges = np.histogram2d(
-            pooled_g, pooled_s, bins=self.histogram_bins
+        # would draw, and stays put while stepping through frames. The edges
+        # only depend on the extent of the cloud, so its extreme values stand
+        # in for all of its samples.
+        _counts, x_edges, y_edges = histogram2d(
+            extremes_g, extremes_s, bins=self.histogram_bins
         )
 
         cmin = 1
@@ -9302,7 +9311,7 @@ class PlotterWidget(QWidget):
             if frame_g.size == 0:
                 continue
 
-            counts, _, _ = np.histogram2d(
+            counts, _, _ = histogram2d(
                 frame_g, frame_s, bins=[x_edges, y_edges]
             )
             visible = counts[counts >= cmin]
@@ -9335,6 +9344,7 @@ class PlotterWidget(QWidget):
         """
         self._features_cache = None
         self._features_cache_key = None
+        self._features_points = None
         self._invalidate_frame_histogram_cache()
 
     def get_features(self):
@@ -9385,6 +9395,8 @@ class PlotterWidget(QWidget):
 
         all_g = []
         all_s = []
+        layer_slices = {}
+        n_merged = 0
 
         for layer in selected_layers:
             g_array = layer.metadata.get("G")
@@ -9420,14 +9432,21 @@ class PlotterWidget(QWidget):
 
             all_g.append(g_flat[valid])
             all_s.append(s_flat[valid])
+            n_valid = len(all_g[-1])
+            if n_valid:
+                layer_slices[layer.name] = slice(n_merged, n_merged + n_valid)
+                n_merged += n_valid
 
+        self._features_layer_slices = layer_slices
         if not all_g:
             self._features_cache = None
             self._features_cache_key = cache_key
             return None
 
-        g_merged = np.concatenate(all_g)
-        s_merged = np.concatenate(all_s)
+        # Selecting the valid samples already copied them, so the samples of a
+        # single layer need no second copy.
+        g_merged = np.concatenate(all_g) if len(all_g) > 1 else all_g[0]
+        s_merged = np.concatenate(all_s) if len(all_s) > 1 else all_s[0]
 
         if len(g_merged) == 0:
             self._features_cache = None
@@ -9438,6 +9457,27 @@ class PlotterWidget(QWidget):
         self._features_cache = result
         self._features_cache_key = cache_key
         return result
+
+    def _stack_features(self, x_data, y_data):
+        """Return ``x_data`` and ``y_data`` as the columns of one array.
+
+        The same array is returned while the merged features are unchanged,
+        which lets the histogram artist recognize points it has already
+        binned.
+        """
+        features = self._features_cache
+        if (
+            features is None
+            or x_data is not features[0]
+            or y_data is not features[1]
+        ):
+            return np.column_stack((x_data, y_data))
+        if (
+            self._features_points is None
+            or self._features_points[0] is not features
+        ):
+            self._features_points = (features, np.column_stack(features))
+        return self._features_points[1]
 
     def _on_scroll_zoom(self, event):
         """Zoom the phasor plot axes centered on the mouse cursor.
@@ -9753,8 +9793,9 @@ class PlotterWidget(QWidget):
         if len(x_data) == 0 or len(y_data) == 0:
             return
 
-        plot_data = np.column_stack((x_data, y_data))
-        self.canvas_widget.artists['SCATTER'].data = plot_data
+        self.canvas_widget.artists['SCATTER'].data = self._stack_features(
+            x_data, y_data
+        )
 
         # Setting data resets size and alpha to their default values, so the
         # user's chosen size, transparency and color are re-applied here.
@@ -9816,7 +9857,7 @@ class PlotterWidget(QWidget):
                 message="Attempt to set non-positive ylim on a log-scaled axis will be ignored*",
                 category=UserWarning,
             )
-            plot_data = np.column_stack((x_data, y_data))
+            plot_data = self._stack_features(x_data, y_data)
             histogram_artist = self.canvas_widget.artists['HISTOGRAM2D']
 
             # In per-frame mode pin the bin grid and the colour scale to the
@@ -9844,53 +9885,22 @@ class PlotterWidget(QWidget):
                     float(y_edges[-1]),
                 )
 
-            # ``data`` has to be assigned before ``bins``: biaplotter's bins
-            # setter refreshes immediately and would trip over an artist that
-            # has no data yet.
-            histogram_artist.data = plot_data
-            histogram_artist.cmin = 1
-
-            if self._last_histogram_bins != bins_key:
-                histogram_artist.bins = bins_value
-                self._last_histogram_bins = bins_key
-
-            histogram_is_solid = self._histogram_style == 'solid'
-            if histogram_is_solid:
-                cache_key = f"solid:{tuple(self._histogram_color)}"
-            else:
-                cache_key = self.histogram_colormap
-
-            if self._last_histogram_colormap != cache_key:
-                if histogram_is_solid:
-                    selected_histogram_colormap = (
-                        self._make_solid_contour_cmap(
-                            "histogram_solid",
-                            self._histogram_color,
-                        )
-                    )
+            with histogram_artist.deferred_refresh():
+                if histogram_artist.data is not plot_data:
+                    histogram_artist.data = plot_data
                 else:
-                    selected_histogram_colormap = resolve_colormap_by_name(
-                        self.histogram_colormap
-                    )
-                histogram_artist.histogram_colormap = (
-                    selected_histogram_colormap
-                )
-                self._last_histogram_colormap = cache_key
-                self._last_histogram_colormap_object = (
-                    selected_histogram_colormap
-                )
-            else:
-                selected_histogram_colormap = (
-                    self._last_histogram_colormap_object
-                )
+                    # The points are already binned, but the range of the
+                    # colour scale set above may have changed.
+                    histogram_artist._request_refresh()
+                histogram_artist.cmin = 1
 
-            if histogram_artist.histogram is not None:
-                current_norm = "log" if self.histogram_log_scale else "linear"
-                if self._last_histogram_norm != current_norm:
-                    histogram_artist.histogram_color_normalization_method = (
-                        current_norm
-                    )
-                    self._last_histogram_norm = current_norm
+                if self._last_histogram_bins != bins_key:
+                    histogram_artist.bins = bins_value
+                    self._last_histogram_bins = bins_key
+
+                selected_histogram_colormap = self._apply_histogram_colors(
+                    histogram_artist
+                )
 
             target_color_indices = (
                 selection_id_data if selection_id_data is not None else 0
@@ -9925,6 +9935,34 @@ class PlotterWidget(QWidget):
                 self._last_histogram_color_indices = target_color_indices
 
             self._update_colorbar(selected_histogram_colormap)
+
+    def _apply_histogram_colors(self, histogram_artist):
+        """Set the artist's colormap and scale, returning the colormap."""
+        histogram_is_solid = self._histogram_style == 'solid'
+        if histogram_is_solid:
+            cache_key = f"solid:{tuple(self._histogram_color)}"
+        else:
+            cache_key = self.histogram_colormap
+
+        if self._last_histogram_colormap != cache_key:
+            if histogram_is_solid:
+                colormap = self._make_solid_contour_cmap(
+                    "histogram_solid", self._histogram_color
+                )
+            else:
+                colormap = resolve_colormap_by_name(self.histogram_colormap)
+            histogram_artist.histogram_colormap = colormap
+            self._last_histogram_colormap = cache_key
+            self._last_histogram_colormap_object = colormap
+
+        current_norm = "log" if self.histogram_log_scale else "linear"
+        if self._last_histogram_norm != current_norm:
+            histogram_artist.histogram_color_normalization_method = (
+                current_norm
+            )
+            self._last_histogram_norm = current_norm
+
+        return self._last_histogram_colormap_object
 
     def _clear_contour_plot(self):
         """Clear all contour collections from the plot."""
@@ -9974,49 +10012,14 @@ class PlotterWidget(QWidget):
 
     def _get_selected_layer_feature_map(self):
         """Return valid flattened G/S data for each selected layer."""
-        selected_layers = self.get_selected_layers()
-        if not selected_layers:
+        features = self.get_merged_features()
+        if features is None:
             return {}
-
-        data_by_layer = {}
-        target_harmonic = self.harmonic
-
-        for layer in selected_layers:
-            g_array = layer.metadata.get("G")
-            s_array = layer.metadata.get("S")
-            harmonics_array = layer.metadata.get("harmonics")
-
-            if g_array is None or s_array is None:
-                continue
-
-            if harmonics_array is not None:
-                harmonics_array = np.atleast_1d(harmonics_array)
-                try:
-                    harmonic_idx = int(
-                        np.where(harmonics_array == target_harmonic)[0][0]
-                    )
-                except (IndexError, ValueError):
-                    continue
-            else:
-                harmonic_idx = 0
-
-            if g_array.ndim > layer.data.ndim:
-                g = g_array[harmonic_idx]
-                s = s_array[harmonic_idx]
-            else:
-                g = g_array
-                s = s_array
-
-            g_flat = g.ravel()
-            s_flat = s.ravel()
-            valid = (~np.isnan(g_flat)) & (~np.isnan(s_flat))
-            valid = self.frame_context.filter_valid(valid, g.shape)
-            if not np.any(valid):
-                continue
-
-            data_by_layer[layer.name] = (g_flat[valid], s_flat[valid])
-
-        return data_by_layer
+        g_merged, s_merged = features
+        return {
+            name: (g_merged[part], s_merged[part])
+            for name, part in self._features_layer_slices.items()
+        }
 
     def _compute_contour_histogram(
         self, x_data, y_data, bins, range_xlim, range_ylim
@@ -10026,7 +10029,7 @@ class PlotterWidget(QWidget):
         Empty bins become NaN so they are left undrawn; counts are kept in
         count-space because the log scaling is applied by ``contour()``.
         """
-        h, xedges, yedges = np.histogram2d(
+        h, xedges, yedges = histogram2d(
             x_data, y_data, bins=bins, range=[range_xlim, range_ylim]
         )
         xcenters = xedges[:-1] + ((xedges[1] - xedges[0]) / 2.0)
@@ -10089,11 +10092,20 @@ class PlotterWidget(QWidget):
         else:
             bins_xy = (max(int(bins * aspect), 1), bins)
 
-        contour_artist.bins = bins_xy
-        contour_artist.levels = levels
-        contour_artist.linewidths = linewidths
-        contour_artist.log_norm = use_log_norm
+        with contour_artist.deferred_refresh():
+            contour_artist.bins = bins_xy
+            contour_artist.levels = levels
+            contour_artist.linewidths = linewidths
+            contour_artist.log_norm = use_log_norm
+            self._set_contour_data(
+                contour_artist, x_data, y_data, selection_id_data, cmap
+            )
+        self._contour_collections = list(contour_artist._contour_collections)
 
+    def _set_contour_data(
+        self, contour_artist, x_data, y_data, selection_id_data, cmap
+    ):
+        """Hand the points to the contour artist, one series per curve set."""
         layer_data = self._get_selected_layer_feature_map()
         has_multiple_layers = len(layer_data) > 1
         display_mode = (
@@ -10135,11 +10147,7 @@ class PlotterWidget(QWidget):
                         merged_cmap = resolved
 
             contour_artist.colormap = merged_cmap
-            plot_data = np.column_stack((x_data, y_data))
-            contour_artist.data = plot_data
-            self._contour_collections = list(
-                contour_artist._contour_collections
-            )
+            contour_artist.data = self._stack_features(x_data, y_data)
             legend = self.canvas_widget.axes.get_legend()
             if legend is not None:
                 with contextlib.suppress(Exception):
@@ -10184,9 +10192,6 @@ class PlotterWidget(QWidget):
                 styles_dict=styles_dict,
                 group_names=group_names,
                 show_legend=self._contour_show_legend,
-            )
-            self._contour_collections = list(
-                contour_artist._contour_collections
             )
             return
 
@@ -10240,7 +10245,6 @@ class PlotterWidget(QWidget):
             group_names=group_names,
             show_legend=self._contour_show_legend,
         )
-        self._contour_collections = list(contour_artist._contour_collections)
 
     def _render_contour_by_class(
         self, x_data, y_data, selection_id_data, cmap
@@ -10281,7 +10285,6 @@ class PlotterWidget(QWidget):
             styles_dict=styles_dict,
             show_legend=False,
         )
-        self._contour_collections = list(contour_artist._contour_collections)
         return True
 
     def _update_colorbar(self, colormap=None, mappable=None, label=None):

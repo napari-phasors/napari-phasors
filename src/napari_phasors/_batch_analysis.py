@@ -41,11 +41,7 @@ from phasorpy.lifetime import (
     phasor_to_apparent_lifetime,
     phasor_to_normal_lifetime,
 )
-from phasorpy.phasor import (
-    phasor_center,
-    phasor_nearest_neighbor,
-    phasor_to_polar,
-)
+from phasorpy.phasor import phasor_center, phasor_to_polar
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QColor, QDoubleValidator
 from qtpy.QtWidgets import (
@@ -73,6 +69,8 @@ from qtpy.QtWidgets import (
 )
 from superqt import QToggleSwitch
 
+from ._binning import binned_median_2d, histogram2d
+from ._mapping_filters import nearest_fret_efficiency
 from ._parallel import default_workers, items_for_memory, parallel_stream
 from ._projection import linear_projection_fraction, projection_pair
 from ._reader import extension_mapping, napari_get_reader
@@ -703,11 +701,21 @@ def _make_output_image(data, name, colormap=None, contrast_limits=None):
     return Image(np.asarray(data), **kwargs)
 
 
-def _compute_mapping_values(real, imag, output_type, frequency, harmonic):
-    """Return the mapped value array for one output type."""
+def _compute_mapping_values(
+    real, imag, output_type, frequency, harmonic, conversions=None
+):
+    """Return the mapped value array for one output type.
+
+    Phase and modulation, like the two apparent lifetimes, come out of one
+    conversion. Passing the same *conversions* dict for several output types
+    of the same arrays runs each conversion once.
+    """
+    conversions = {} if conversions is None else conversions
     with np.errstate(divide="ignore", invalid="ignore"):
         if output_type in ("Phase", "Modulation"):
-            phase, modulation = phasor_to_polar(real, imag)
+            if "polar" not in conversions:
+                conversions["polar"] = phasor_to_polar(real, imag)
+            phase, modulation = conversions["polar"]
             return np.degrees(phase) if output_type == "Phase" else modulation
         effective_frequency = frequency * harmonic
         if output_type == "Normal Lifetime":
@@ -715,9 +723,11 @@ def _compute_mapping_values(real, imag, output_type, frequency, harmonic):
                 real, imag, frequency=effective_frequency
             )
         else:
-            phase_lifetime, modulation_lifetime = phasor_to_apparent_lifetime(
-                real, imag, frequency=effective_frequency
-            )
+            if "apparent" not in conversions:
+                conversions["apparent"] = phasor_to_apparent_lifetime(
+                    real, imag, frequency=effective_frequency
+                )
+            phase_lifetime, modulation_lifetime = conversions["apparent"]
             values = (
                 phase_lifetime
                 if output_type == "Apparent Phase Lifetime"
@@ -748,9 +758,15 @@ def _apply_phasor_mapping(layer, mapping):
         return []
 
     layers = []
+    conversions = {}
     for output_type in _mapping_output_types(mapping):
         values = _compute_mapping_values(
-            real, imag, output_type, mapping["frequency"], harmonic
+            real,
+            imag,
+            output_type,
+            mapping["frequency"],
+            harmonic,
+            conversions,
         )
         layers.append(
             _make_output_image(
@@ -770,7 +786,7 @@ def _apply_fret(layer, fret):
     builds the donor trajectory with
     :func:`phasorpy.lifetime.phasor_from_fret_donor` and assigns each pixel the
     efficiency of its nearest trajectory point via
-    :func:`phasorpy.phasor.phasor_nearest_neighbor`.
+    :func:`._mapping_filters.nearest_fret_efficiency`.
     """
     harmonic = fret["harmonic"]
     real, imag = _select_harmonic_arrays(layer, harmonic)
@@ -788,8 +804,8 @@ def _apply_fret(layer, fret):
         background_imag=fret["background_imag"],
         donor_fretting=fret["donor_fretting"],
     )
-    fret_efficiency = phasor_nearest_neighbor(
-        real, imag, neighbor_real, neighbor_imag, values=efficiencies
+    fret_efficiency = nearest_fret_efficiency(
+        real, imag, neighbor_real, neighbor_imag, efficiencies
     )
     name = analysis_layer_name("FRET efficiency", layer.name)
     return [
@@ -8664,8 +8680,6 @@ def _color_plot_by_metric(
     """
     import warnings
 
-    from scipy.stats import binned_statistic_2d
-
     ax = plot.ax
     real = np.asarray(real).ravel()
     imag = np.asarray(imag).ravel()
@@ -8707,12 +8721,10 @@ def _color_plot_by_metric(
     bins = display.get("bins", 300)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        counts, xedges, yedges = np.histogram2d(
+        counts, xedges, yedges = histogram2d(
             real, imag, bins=bins, range=[range_xlim, range_ylim]
         )
-        stat, _, _, _ = binned_statistic_2d(
-            real, imag, metric, statistic="median", bins=[xedges, yedges]
-        )
+        stat = binned_median_2d(real, imag, metric, [xedges, yedges])
 
     if plot_type == "Contour":
         _draw_widget_contour(plot, real, imag, display, cmap=resolved)
@@ -8763,7 +8775,7 @@ def _draw_widget_contour(
     else:
         bins = (max(int(bins * aspect), 1), bins)
 
-    h, xedges, yedges = np.histogram2d(
+    h, xedges, yedges = histogram2d(
         real, imag, bins=bins, range=[range_xlim, range_ylim]
     )
     xcenters = xedges[:-1] + ((xedges[1] - xedges[0]) / 2.0)

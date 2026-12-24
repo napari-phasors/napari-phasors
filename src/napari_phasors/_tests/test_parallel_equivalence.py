@@ -263,6 +263,25 @@ def test_median_filter_matrix(force_split, split_spy, layout, repeat, size):
     assert split_spy["bands"] > 0, "no cell actually split into bands"
 
 
+def test_nearest_fret_efficiency_matrix(force_split, split_spy):
+    """The FRET search finds the same efficiencies in bands, NaN included."""
+    from phasorpy.phasor import phasor_nearest_neighbor
+
+    from napari_phasors._mapping_filters import nearest_fret_efficiency
+
+    rng = np.random.default_rng(0)
+    real, imag = rng.random((2, 240, 31))
+    real[5:9] = np.nan
+    trajectory = np.linspace(0, 1, 50), np.linspace(0.5, 0, 50)
+    values = np.linspace(0, 1, 50)
+    want = phasor_nearest_neighbor(real, imag, *trajectory, values=values)
+    for enabled in (False, True):
+        with parallelism(enabled):
+            got = nearest_fret_efficiency(real, imag, *trajectory, values)
+        assert_same(got, want)
+    assert split_spy["bands"] > 0
+
+
 def test_median_filter_matches_phasorpy_directly(force_split):
     """The parallel path also matches phasorpy itself, not just itself-off."""
     from phasorpy.filter import phasor_filter_median

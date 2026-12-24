@@ -127,6 +127,9 @@ class CalibrationWidget(QWidget):
         super().__init__()
         self.viewer = viewer
         self.parent_widget = parent
+        # See refreshing_once.
+        self._refresh_held = False
+        self._refresh_due = False
         # Set while the inputs are filled from a layer's settings, so that
         # filling them is not mistaken for an edit.
         self._restoring_settings = False
@@ -506,33 +509,56 @@ class CalibrationWidget(QWidget):
             show_error("Select sample and calibration layers")
             return
 
-        any_calibrated = any(
-            self._is_layer_calibrated(layer) for layer in selected_layers
-        )
+        with self.refreshing_once():
+            self._toggle_calibration(selected_layers, calibration_name)
+            self._update_button_state()
+            self._refresh_settings_note()
+            replotted_on_exit = self._refresh_due
+        if not replotted_on_exit:
+            self.parent_widget.plot()
 
-        if any_calibrated:
-            calibrated_layers = [
-                layer
-                for layer in selected_layers
-                if self._is_layer_calibrated(layer)
-            ]
+    def _toggle_calibration(self, selected_layers, calibration_name):
+        """Uncalibrate the calibrated layers, or calibrate all of them."""
+        calibrated_layers = [
+            layer
+            for layer in selected_layers
+            if self._is_layer_calibrated(layer)
+        ]
+        if calibrated_layers:
             for layer in calibrated_layers:
                 self._uncalibrate_layer(layer.name)
-        else:
-            calibrated_layers = []
-            for layer in selected_layers:
-                result = self._calibrate_layer(layer.name, calibration_name)
-                if result is not False:
-                    calibrated_layers.append(layer)
-            if calibrated_layers and self._has_settings_store():
-                self.parent_widget.commit_frequency(
-                    calibrated_layers,
-                    self.calibration_widget.frequency_input.text(),
-                )
+            return
 
-        self._update_button_state()
-        self._refresh_settings_note()
-        self.parent_widget.plot()
+        for layer in selected_layers:
+            result = self._calibrate_layer(layer.name, calibration_name)
+            if result is not False:
+                calibrated_layers.append(layer)
+        if calibrated_layers and self._has_settings_store():
+            self.parent_widget.commit_frequency(
+                calibrated_layers,
+                self.calibration_widget.frequency_input.text(),
+            )
+
+    @contextlib.contextmanager
+    def refreshing_once(self):
+        """Refresh the plotter once for all the layers changed in a block.
+
+        Transforming a layer reloads and redraws the plot of every selected
+        layer, which only the last one of several has to do.
+        """
+        self._refresh_held = True
+        try:
+            yield
+        finally:
+            self._refresh_held = False
+            if self._refresh_due:
+                self._refresh_plotter()
+
+    def _refresh_plotter(self):
+        """Reload the phasor data shown in the plotter, if there is one."""
+        self._refresh_due = self._refresh_held
+        if not self._refresh_held and self.parent_widget:
+            self.parent_widget.refresh_phasor_data()
 
     def _is_layer_calibrated(self, sample_layer):
         """Check if a layer is already calibrated."""
@@ -844,8 +870,7 @@ class CalibrationWidget(QWidget):
         sample_metadata["G"] = real
         sample_metadata["S"] = imag
 
-        if self.parent_widget:
-            self.parent_widget.refresh_phasor_data()
+        self._refresh_plotter()
 
     def closeEvent(self, event):
         """Clean up signal connections before closing."""

@@ -118,6 +118,8 @@ def settings_equal(a, b) -> bool:
     read back as lists, ``int`` dict keys read back as strings, NumPy arrays
     read back as nested lists -- and float round-off.
     """
+    if a is b:
+        return True
     if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
         try:
             a_arr = np.asarray(a)
@@ -136,8 +138,10 @@ def settings_equal(a, b) -> bool:
             return False
         return all(settings_equal(a_items[k], b_items[k]) for k in a_items)
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        # A copied setting shares its numbers with the original, so most
+        # entries of the long lists (colormaps) need no closer look.
         return len(a) == len(b) and all(
-            settings_equal(x, y) for x, y in zip(a, b, strict=True)
+            x is y or settings_equal(x, y) for x, y in zip(a, b, strict=True)
         )
     if isinstance(a, bool) or isinstance(b, bool):
         return a is b or (

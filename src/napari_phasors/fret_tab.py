@@ -12,7 +12,7 @@ from phasorpy.lifetime import (
     phasor_to_apparent_lifetime,
     phasor_to_normal_lifetime,
 )
-from phasorpy.phasor import phasor_center, phasor_nearest_neighbor
+from phasorpy.phasor import phasor_center
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor, QDoubleValidator
 from qtpy.QtWidgets import (
@@ -41,6 +41,7 @@ from ._mapping_filters import (
     feed_filter_statistics,
     get_filters,
     kept_fraction,
+    nearest_fret_efficiency,
     normalize_filters,
     rebuild_layer_from_filters,
     serialize_filter_applies,
@@ -59,6 +60,8 @@ from ._utils import (
     analysis_section_stylesheet,
     batched_layer_updates,
     create_settings_note_label,
+    draws_histogram_once,
+    finite_bounds,
     layer_colormap_from_settings,
     make_section,
     make_slider_spin_row,
@@ -2229,6 +2232,7 @@ class FretWidget(AutoUpdateMixin, QWidget):
         finally:
             self._updating_linked_layers = False
 
+    @draws_histogram_once
     def on_layer_selection_changed(self):
         """Refresh FRET outputs after the Phasor Layers selection changes."""
         all_layers = list(self._fret_output_layers().values())
@@ -2272,6 +2276,7 @@ class FretWidget(AutoUpdateMixin, QWidget):
                     old_output_name, output_layer.name
                 )
 
+    @draws_histogram_once
     def _update_fret_histogram(
         self, *, update_bounds=True, preserve_range=False
     ):
@@ -2294,24 +2299,18 @@ class FretWidget(AutoUpdateMixin, QWidget):
             (FRET_EFFICIENCY,),
             self._layer_filter_params,
         )
-        original_arrays = [
-            np.asarray(
-                layer.metadata.get('fret_data_original', layer.data)
-            ).ravel()
-            for layer in selected_layers
-        ]
-        merged = np.concatenate(
-            [np.asarray(layer.data).ravel() for layer in selected_layers]
-        )
         per_layer = self._slice_datasets_for_frame(per_layer)
 
-        original_merged = np.concatenate(original_arrays)
-        valid = original_merged[
-            ~np.isnan(original_merged) & np.isfinite(original_merged)
-        ]
-        if update_bounds and len(valid) > 0:
-            data_min = float(np.min(valid))
-            data_max = float(np.max(valid))
+        bounds = (
+            finite_bounds(
+                layer.metadata.get('fret_data_original', layer.data)
+                for layer in selected_layers
+            )
+            if update_bounds
+            else None
+        )
+        if bounds is not None:
+            data_min, data_max = bounds
             if data_max <= data_min:
                 data_max = data_min + 0.01
             if preserve_range:
@@ -2343,7 +2342,7 @@ class FretWidget(AutoUpdateMixin, QWidget):
         if len(per_layer) > 1:
             self.histogram_widget.update_multi_data(per_layer)
         else:
-            label, data = next(iter(per_layer.items()), ("Layer", merged))
+            label, data = next(iter(per_layer.items()))
             self.histogram_widget.update_data(data, label=label)
         self.histogram_widget.show()
 
@@ -2381,6 +2380,7 @@ class FretWidget(AutoUpdateMixin, QWidget):
         finally:
             self._updating_linked_layers = False
 
+    @draws_histogram_once
     def _on_fret_range_changed(self, min_val, max_val):
         """Handle range slider changes – clip FRET layers and update histogram."""
         selected_layers = list(
@@ -2847,12 +2847,12 @@ class FretWidget(AutoUpdateMixin, QWidget):
                 real = g_array
                 imag = s_array
 
-            return phasor_nearest_neighbor(
+            return nearest_fret_efficiency(
                 real,
                 imag,
                 trajectory_real,
                 trajectory_imag,
-                values=self._fret_efficiencies,
+                self._fret_efficiencies,
             )
 
         efficiencies = parallel_map(
@@ -2874,6 +2874,28 @@ class FretWidget(AutoUpdateMixin, QWidget):
                 analysed_layers, entered_frequency
             )
 
+        self._show_fret_outputs(
+            selected_layers, efficiencies, existing_outputs
+        )
+        self.plot_donor_trajectory()
+        self._sync_filter_ui()
+
+    @draws_histogram_once
+    def _show_fret_outputs(
+        self, selected_layers, efficiencies, existing_outputs
+    ):
+        """Show the efficiency map of each layer, and their histogram.
+
+        Parameters
+        ----------
+        selected_layers : list of napari.layers.Image
+            The analysed layers.
+        efficiencies : list
+            For each of them its efficiency map, ``None`` without phasor data
+            or the exception that computing it raised.
+        existing_outputs : dict
+            ``{source layer name: output layer}`` of the maps already shown.
+        """
         # Process each selected layer, with one scene-graph rebuild for all
         # their outputs.
         with batched_layer_updates(self.viewer):
@@ -2982,8 +3004,6 @@ class FretWidget(AutoUpdateMixin, QWidget):
             )
 
         self._update_fret_histogram()
-        self.plot_donor_trajectory()
-        self._sync_filter_ui()
 
     def closeEvent(self, event):
         """Clean up signal connections before closing."""

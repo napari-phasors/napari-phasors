@@ -28,9 +28,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 from scipy.ndimage import gaussian_filter
-from scipy.stats import binned_statistic_2d
 from superqt import QRangeSlider, QToggleSwitch
 
+from ._binning import binned_median_2d
 from ._mapping_filters import (
     MAPPING_METRICS,
     MappingFilterList,
@@ -46,6 +46,7 @@ from ._mapping_filters import (
     select_harmonic,
     serialize_filter_applies,
     set_filters,
+    union_masks,
 )
 from ._parallel import parallel_map
 from ._settings_store import chain_merges, merge_keyed_path
@@ -59,6 +60,7 @@ from ._utils import (
     batched_layer_updates,
     create_mpl_colormap_from_qcolor,
     create_settings_note_label,
+    draws_histogram_once,
     layer_colormap_from_settings,
     layer_colormap_to_settings,
     make_section,
@@ -487,6 +489,9 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
         # Set while this tab rewrites the phasor arrays from the filter
         # stack, so the refresh it triggers does not recurse back into it.
         self._applying_mapping_filter = False
+        # Set while a calculation still changes the range, so the histogram
+        # is only plotted when it is done.
+        self._histogram_held = False
         self._axes_limit_callback_cids = []
         self._mesh_axes_update_timer = QTimer(self)
         self._mesh_axes_update_timer.setSingleShot(True)
@@ -1416,13 +1421,16 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
         mean, real, imag = self._get_base_phasor_arrays(layer)
         harmonics = layer.metadata.get('harmonics')
         stats = {}
+        active_masks = []
         for entry in filters:
             single = dict(entry, enabled=True)
             mask = combined_mask([single], mean, real, imag, harmonics)
+            if entry['enabled']:
+                active_masks.append(mask)
             fraction = kept_fraction(mask, mean)
             prefix = "" if entry['enabled'] else "off · "
             stats[entry['id']] = f"{prefix}keeps {fraction:.1%} of the pixels"
-        total_mask = combined_mask(filters, mean, real, imag, harmonics)
+        total_mask = union_masks(active_masks)
         active = sum(1 for f in filters if f['enabled'])
         kept = kept_fraction(total_mask, mean)
         # Kept short so it fits the dock on one line; the sentence it stands
@@ -1611,25 +1619,23 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
             return
         phase_min_i, phase_max_i = self.phase_range_slider.value()
         mod_min_i, mod_max_i = self.modulation_range_slider.value()
-        self._update_lifetime_setting_in_metadata(
-            'mesh_phase_min_deg', phase_min_i / self.phase_range_factor
-        )
-        self._update_lifetime_setting_in_metadata(
-            'mesh_phase_max_deg', phase_max_i / self.phase_range_factor
-        )
-        self._update_lifetime_setting_in_metadata(
-            'mesh_modulation_min', mod_min_i / self.modulation_range_factor
-        )
-        self._update_lifetime_setting_in_metadata(
-            'mesh_modulation_max', mod_max_i / self.modulation_range_factor
-        )
-        self._update_lifetime_setting_in_metadata(
-            'mesh_clip_semicircle_enabled',
-            self.mesh_clip_semicircle_checkbox.isChecked(),
-        )
-        self._update_lifetime_setting_in_metadata(
-            'mesh_colorbar_enabled',
-            self.mesh_colorbar_checkbox.isChecked(),
+        self._stage_mapping_values(
+            {
+                'mesh_phase_min_deg': phase_min_i / self.phase_range_factor,
+                'mesh_phase_max_deg': phase_max_i / self.phase_range_factor,
+                'mesh_modulation_min': (
+                    mod_min_i / self.modulation_range_factor
+                ),
+                'mesh_modulation_max': (
+                    mod_max_i / self.modulation_range_factor
+                ),
+                'mesh_clip_semicircle_enabled': (
+                    self.mesh_clip_semicircle_checkbox.isChecked()
+                ),
+                'mesh_colorbar_enabled': (
+                    self.mesh_colorbar_checkbox.isChecked()
+                ),
+            }
         )
 
     def _restore_mesh_ranges_from_settings(self, settings) -> bool:
@@ -2058,9 +2064,8 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
         primary = self.parent_widget.get_primary_layer()
         if primary is None:
             return
-        block = copy.deepcopy(
-            self._get_phasor_mapping_settings(primary, create=True)
-        )
+        # Staging stores a copy, so the values can be shared until then.
+        block = dict(self._get_phasor_mapping_settings(primary, create=True))
         block.update(updates)
         self.parent_widget.stage_setting('phasor_mapping', block)
 
@@ -2553,7 +2558,7 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
             return
 
         merged_output = np.concatenate(
-            [data.flatten() for data in all_output_data]
+            [data.ravel() for data in all_output_data]
         )
         self.current_metric_data_original = merged_output
         self.current_metric_data = self.current_metric_data_original.copy()
@@ -2603,9 +2608,8 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
         if self._output_requires_frequency(output_type):
             effective_frequency = self.frequency * self.parent_widget.harmonic
 
-        flattened_data = self.current_metric_data_original.flatten()
-        valid_data = flattened_data[
-            ~np.isnan(flattened_data) & np.isfinite(flattened_data)
+        valid_data = self.current_metric_data_original[
+            np.isfinite(self.current_metric_data_original)
         ]
         if self._output_requires_frequency(output_type):
             valid_data = valid_data[valid_data > 0]
@@ -2682,6 +2686,7 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
         self.lifetime_min_edit.setText(f"{self.min_lifetime:.2f}")
         self.lifetime_max_edit.setText(f"{self.max_lifetime:.2f}")
 
+    @draws_histogram_once
     def plot_lifetime_histogram(self):
         """Plot the histogram of the merged lifetime data from all selected layers."""
         selected_names = self._get_selected_source_names()
@@ -3218,8 +3223,14 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
 
         self._sync_filter_ui()
 
-        self._restore_lifetime_range_from_metadata()
-        self._on_lifetime_range_changed(self.lifetime_range_slider.value())
+        # Both steps end by plotting the histogram, which is plotted once
+        # below, when the range is final.
+        self._histogram_held = True
+        try:
+            self._restore_lifetime_range_from_metadata()
+            self._on_lifetime_range_changed(self.lifetime_range_slider.value())
+        finally:
+            self._histogram_held = False
 
         if self.current_metric_data is not None:
             self.plot_lifetime_histogram()
@@ -3401,7 +3412,8 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
                     orig, min_lifetime, max_lifetime
                 )
             self.per_layer_lifetime_data = self.per_layer_metric_data
-            self.plot_lifetime_histogram()
+            if not self._histogram_held:
+                self.plot_lifetime_histogram()
 
         # The lifetime mesh is coloured with the output layers' contrast
         # limits, which this range just changed; coalesce slider drags.
@@ -3843,13 +3855,7 @@ class PhasorMappingWidget(AutoUpdateMixin, QWidget):
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            stat, _, _, _ = binned_statistic_2d(
-                g_flat,
-                s_flat,
-                values,
-                statistic="median",
-                bins=[x_edges, y_edges],
-            )
+            stat = binned_median_2d(g_flat, s_flat, values, [x_edges, y_edges])
 
         mask = np.isnan(H) | (H <= 0)
         zorder = 3

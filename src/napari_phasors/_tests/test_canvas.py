@@ -1332,3 +1332,28 @@ def test_toolbar_actions_use_the_inset_icons():
             assert _clearance(rendered) >= TOOLBAR_ICON_MARGIN
         if action.isChecked():
             getattr(toolbar, name)()
+
+
+def test_deferred_refresh_draws_once(make_viewer_model, qtbot):
+    """Several changes in one block redraw once, with the last values."""
+    canvas = PhasorCanvasWidget(make_viewer_model())
+    qtbot.addWidget(canvas)
+    data = np.random.default_rng(0).random((200, 2))
+    for name in ("HISTOGRAM2D", "CONTOUR"):
+        artist = canvas.artists[name]
+        artist.data = data
+        with patch.object(
+            artist, "_refresh", wraps=artist._refresh
+        ) as refresh:
+            with artist.deferred_refresh():
+                with artist.deferred_refresh():
+                    artist.data = data[:100]
+                artist.bins = 20
+                artist.log_norm = True
+                refresh.assert_not_called()
+            refresh.assert_called_once()
+            with artist.deferred_refresh():
+                pass
+            refresh.assert_called_once()
+        assert artist.histogram[0].sum() == 100
+        assert max(artist.histogram[0].shape) == 20

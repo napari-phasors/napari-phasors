@@ -41,6 +41,7 @@ from napari_phasors._mapping_filters import (
     select_harmonic,
     serialize_filter_applies,
     set_filters,
+    union_masks,
 )
 
 
@@ -1768,3 +1769,16 @@ def test_refresh_params_keeps_a_criterion_it_cannot_re_read(qtbot):
     current['params'] = {'component_index': 0, 'component_name': "Component 1"}
     assert widget.refresh_params() is False
     assert widget.filters()[0]['params']['component_real'] == [0.1, 0.9]
+
+
+def test_union_masks_combines_separate_criteria():
+    """The masks of single criteria add up to the mask of the whole stack."""
+    layer = _layer()
+    arrays = layer.data, layer.metadata['G'], layer.metadata['S']
+    stack = [new_filter(MODULATION, 0.0, 0.6), new_filter(PHASE, 0.0, 0.5)]
+    masks = [combined_mask([entry], *arrays, None) for entry in stack]
+    np.testing.assert_array_equal(
+        union_masks([None, *masks]), combined_mask(stack, *arrays, None)
+    )
+    assert union_masks([]) is None
+    assert union_masks([None]) is None

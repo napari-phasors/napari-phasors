@@ -55,6 +55,7 @@ from qtpy.QtWidgets import (
 )
 from superqt import QRangeSlider
 
+from ._parallel import parallel_rowwise
 from ._projection import linear_projection_fraction, projection_pair
 
 #: Key under ``layer.metadata['settings']`` holding the filter stack.
@@ -555,6 +556,27 @@ def compute_metric(
     return None
 
 
+def nearest_fret_efficiency(
+    real, imag, trajectory_real, trajectory_imag, efficiencies
+):
+    """Return the efficiency of the trajectory point nearest to each pixel.
+
+    The search compares every pixel with every point of the trajectory, so it
+    is split into bands of rows when that is enabled in the settings.
+    """
+    return parallel_rowwise(
+        lambda band_real, band_imag: phasor_nearest_neighbor(
+            band_real,
+            band_imag,
+            trajectory_real,
+            trajectory_imag,
+            values=efficiencies,
+        ),
+        real,
+        imag,
+    )
+
+
 def _compute_fret_efficiency(real, imag, harmonic, params):
     """Return the FRET efficiency map for the given donor trajectory.
 
@@ -592,12 +614,8 @@ def _compute_fret_efficiency(real, imag, harmonic, params):
         donor_fretting=optional('donor_fretting', 1.0),
     )
     values = np.asarray(
-        phasor_nearest_neighbor(
-            real,
-            imag,
-            neighbor_real,
-            neighbor_imag,
-            values=efficiencies,
+        nearest_fret_efficiency(
+            real, imag, neighbor_real, neighbor_imag, efficiencies
         ),
         dtype=float,
     )
@@ -684,6 +702,19 @@ def combined_mask(
         )
         mask = entry_mask if mask is None else (mask | entry_mask)
     return mask
+
+
+def union_masks(masks):
+    """Return the union of some :func:`combined_mask` results.
+
+    ``None``, a mask that drops nothing, is accepted among *masks* and
+    returned when there is nothing else.
+    """
+    union = None
+    for mask in masks:
+        if mask is not None:
+            union = mask if union is None else (union | mask)
+    return union
 
 
 def apply_mask_to_arrays(mask, mean, real, imag):
