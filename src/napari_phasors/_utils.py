@@ -1556,6 +1556,25 @@ def _layer_mask_invalid(layer: Image):
     return mask <= 0 if not invert else mask > 0
 
 
+def masked_mean_values(layer: Image):
+    """Return the unfiltered mean intensities *layer* is analysed with.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        1-D array of the pixels inside the layer's mask, or of every pixel of
+        a layer without one. It may share its memory with the metadata.
+        ``None`` when the layer has no ``original_mean``.
+    """
+    mean = layer.metadata.get('original_mean')
+    if mean is None:
+        return None
+    mask_invalid = _layer_mask_invalid(layer)
+    if mask_invalid is None:
+        return mean.ravel()
+    return mean[~mask_invalid]
+
+
 def _mask_phasor_arrays(layer: Image, mean, real, imag, harmonics):
     """Set the pixels outside *layer*'s mask to NaN in the given arrays."""
     mask_invalid = _layer_mask_invalid(layer)

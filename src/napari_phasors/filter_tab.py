@@ -27,6 +27,7 @@ from ._utils import (
     analysis_section_stylesheet,
     apply_filter_and_threshold_to_layers,
     make_section,
+    masked_mean_values,
     setup_primary_button,
     threshold_li,
     threshold_otsu,
@@ -543,18 +544,14 @@ class FilterWidget(QWidget):
         max_mean_values = []
         min_mean_values = []
         for layer in selected_layers:
-            mean_data = layer.metadata.get("original_mean")
-            if mean_data is None:
+            valid_data = masked_mean_values(layer)
+            if valid_data is None:
                 continue
-            if 'mask' in layer.metadata:
-                valid_data = mean_data[layer.metadata['mask'] > 0]
-            else:
-                valid_data = mean_data
             valid_data = valid_data[np.isfinite(valid_data)]
             if valid_data.size == 0:
                 continue
-            max_mean_values.append(np.nanmax(valid_data))
-            min_mean_values.append(np.nanmin(valid_data))
+            max_mean_values.append(valid_data.max())
+            min_mean_values.append(valid_data.min())
 
         if not max_mean_values:
             return
@@ -880,16 +877,9 @@ class FilterWidget(QWidget):
         # Collect mean data from all selected layers
         all_mean_data = []
         for layer in selected_layers:
-            mean_data = layer.metadata.get('original_mean')
-            if mean_data is None:
-                continue
-            mean_data = mean_data.copy()
-
-            # Apply mask if present
-            if 'mask' in layer.metadata:
-                mean_data = mean_data[layer.metadata['mask'] > 0]
-
-            all_mean_data.append(mean_data.flatten())
+            mean_data = masked_mean_values(layer)
+            if mean_data is not None:
+                all_mean_data.append(mean_data)
 
         if not all_mean_data:
             return

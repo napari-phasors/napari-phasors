@@ -2,6 +2,7 @@ import contextlib
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 from matplotlib.figure import Figure
 from napari.layers import Image
 from qtpy.QtCore import Qt
@@ -926,3 +927,38 @@ def test_apply_filter_to_no_layers_is_a_no_op():
     from napari_phasors._utils import apply_filter_and_threshold_to_layers
 
     assert apply_filter_and_threshold_to_layers([]) == []
+
+
+def test_intensity_histogram_follows_the_mask(make_viewer_model, qtbot):
+    """The histogram and the slider show the pixels the mask keeps, also
+    when it is inverted or restricted to some of its labels.
+
+    Regression: both used the non-zero pixels of the mask whatever its
+    options were, so an inverted mask showed exactly the excluded pixels.
+    """
+    viewer = make_viewer_model()
+    layer = create_image_layer_with_phasors()
+    mean = layer.metadata["original_mean"]
+    viewer.add_layer(layer)
+    parent = PlotterWidget(viewer)
+    fw = parent.filter_tab
+
+    mask = np.zeros(mean.shape, dtype=int)
+    mask.flat[:2] = 1
+    mask.flat[2:4] = 2
+    for options, kept in (
+        ({}, mask > 0),
+        ({"mask_invert": True}, mask == 0),
+        ({"mask_labels": [2]}, mask == 2),
+        ({"mask_labels": [2], "mask_invert": True}, mask != 2),
+        ({"mask_labels": []}, np.ones(mean.shape, dtype=bool)),
+    ):
+        for key in ("mask_invert", "mask_labels"):
+            layer.metadata.pop(key, None)
+        layer.metadata.update({"mask": mask, **options})
+        fw._on_image_layer_changed()
+        fw.plot_mean_histogram()
+        np.testing.assert_array_equal(fw._histogram_data, mean[kept])
+        assert fw.threshold_slider.maximum() == pytest.approx(
+            np.nanmax(mean[kept]) * fw.threshold_factor, abs=1
+        )
