@@ -3989,20 +3989,21 @@ class PlotterWidget(QWidget):
         selected_layers = self.get_selected_layers()
         if not selected_layers:
             return
-        for layer in selected_layers:
-            settings = layer.metadata.get("settings", {})
-            if (
-                settings.get("calibrated", False)
-                and "calibration_phase" in settings
-                and "calibration_modulation" in settings
-                and not layer.metadata.get("calibration_applied", False)
-            ):
-                phi_zero = settings["calibration_phase"]
-                mod_zero = settings["calibration_modulation"]
-                self.calibration_tab._apply_phasor_transformation(
-                    layer.name, phi_zero, mod_zero
-                )
-                layer.metadata["calibration_applied"] = True
+        with self.calibration_tab.refreshing_once():
+            for layer in selected_layers:
+                settings = layer.metadata.get("settings", {})
+                if (
+                    settings.get("calibrated", False)
+                    and "calibration_phase" in settings
+                    and "calibration_modulation" in settings
+                    and not layer.metadata.get("calibration_applied", False)
+                ):
+                    phi_zero = settings["calibration_phase"]
+                    mod_zero = settings["calibration_modulation"]
+                    self.calibration_tab._apply_phasor_transformation(
+                        layer.name, phi_zero, mod_zero
+                    )
+                    layer.metadata["calibration_applied"] = True
 
     def _get_import_settings_groups(self):
         """Return the settings keys controlled by each importable tab."""

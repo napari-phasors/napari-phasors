@@ -479,3 +479,41 @@ def _add_layer_with_settings(viewer, parent, settings, name):
     viewer.add_layer(layer)
     parent.image_layer_with_phasor_features_combobox.setCurrentText(layer.name)
     return layer
+
+
+def test_calibrating_several_layers_refreshes_the_plot_once(
+    make_viewer_model, qtbot
+):
+    """However many layers are (un)calibrated, the plot is redrawn once, with
+    all of them transformed."""
+    viewer = make_viewer_model()
+    parent = PlotterWidget(viewer)
+    widget = parent.calibration_tab
+    layers = [create_image_layer_with_phasors() for _ in range(3)]
+    for index, layer in enumerate(layers):
+        layer.name = f"layer {index}"
+        viewer.add_layer(layer)
+    reference = create_image_layer_with_phasors()
+    reference.name = "reference"
+    viewer.add_layer(reference)
+    parent.image_layers_checkable_combobox.setCheckedItems(
+        [layer.name for layer in layers]
+    )
+    parent._process_layer_selection_change()
+    calibration_widget = widget.calibration_widget
+    calibration_widget.calibration_layer_combobox.setCurrentText("reference")
+    calibration_widget.frequency_input.setText("80")
+    calibration_widget.lifetime_line_edit_widget.setText("2")
+
+    for calibrated in (True, False):
+        with patch.object(parent, "plot", wraps=parent.plot) as plot:
+            widget._on_click()
+        plot.assert_called_once()
+        assert [widget._is_layer_calibrated(layer) for layer in layers] == [
+            calibrated
+        ] * 3
+        g = np.concatenate(
+            [layer.metadata["G"][0].ravel() for layer in layers]
+        )
+        shown = parent.get_merged_features()[0]
+        np.testing.assert_array_equal(shown, g[np.isfinite(g)])
