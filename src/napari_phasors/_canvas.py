@@ -1293,6 +1293,9 @@ class Histogram2D:
         x_idx = np.digitize(x, x_edges) - 1
         y_idx = np.digitize(y, y_edges) - 1
 
+        # ``np.histogram2d`` puts values on the upper edge in the last bin.
+        x_idx[x == x_edges[-1]] = nx - 1
+        y_idx[y == y_edges[-1]] = ny - 1
         valid = (x_idx >= 0) & (x_idx < nx) & (y_idx >= 0) & (y_idx < ny)
         if not np.any(valid):
             return None
