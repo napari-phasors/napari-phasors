@@ -52,6 +52,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ._binning import bin_indices, digitize, histogram2d
+
 if TYPE_CHECKING:
     import napari
 
@@ -877,13 +879,9 @@ class InteractiveBrushSelector(BaseInteractiveSelector):
         if nx < 1 or ny < 1:
             return
 
-        x_idx = np.digitize(points[:, 0], x_edges) - 1
-        y_idx = np.digitize(points[:, 1], y_edges) - 1
-        # ``np.histogram2d`` puts values on the upper edge in the last bin.
-        x_idx[points[:, 0] == x_edges[-1]] = nx - 1
-        y_idx[points[:, 1] == y_edges[-1]] = ny - 1
-
-        inside = (x_idx >= 0) & (x_idx < nx) & (y_idx >= 0) & (y_idx < ny)
+        x_idx, x_inside = bin_indices(points[:, 0], x_edges)
+        y_idx, y_inside = bin_indices(points[:, 1], y_edges)
+        inside = x_inside & y_inside
         if not np.any(inside):
             return
 
@@ -1012,7 +1010,37 @@ class InteractiveBrushSelector(BaseInteractiveSelector):
         self.canvas_widget.figure.canvas.draw_idle()
 
 
-class Histogram2D:
+class _DeferredRefresh:
+    """Let several properties of an artist change with a single redraw.
+
+    Each property setter redraws the artist, which means binning every point.
+    Inside :meth:`deferred_refresh` the setters only note that a redraw is due
+    and it happens once, on leaving the block.
+    """
+
+    _refresh_blocks = 0
+    _refresh_due = False
+
+    @contextlib.contextmanager
+    def deferred_refresh(self):
+        """Hold back the redraws of the property setters until the end."""
+        self._refresh_blocks += 1
+        try:
+            yield
+        finally:
+            self._refresh_blocks -= 1
+            if self._refresh_due and not self._refresh_blocks:
+                self._refresh(force_redraw=False)
+
+    def _request_refresh(self):
+        """Redraw now, or at the end of the current deferred block."""
+        if self._refresh_blocks:
+            self._refresh_due = True
+        else:
+            self._refresh(force_redraw=False)
+
+
+class Histogram2D(_DeferredRefresh):
     """High-performance 2D Histogram artist with fast vectorized overlay coloring."""
 
     data_changed_signal: Signal = Signal(np.ndarray)
@@ -1045,6 +1073,8 @@ class Histogram2D:
         self._histogram: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
             None
         )
+        # The data and bins ``_histogram`` was computed from.
+        self._histogram_source: tuple[Any, Any] | None = None
         self._visible = True
         self._overlay_visible = True
 
@@ -1069,9 +1099,12 @@ class Histogram2D:
     @data.setter
     def data(self, value: np.ndarray | None):
         self._data = value
+        # Assigning the same array again has to count it anew, since it may
+        # have been edited in place.
+        self._histogram_source = None
         if value is not None and len(value) > 0:
             self.data_changed_signal.emit(value)
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def bins(self) -> Union[int, tuple[int, int]]:
@@ -1081,7 +1114,7 @@ class Histogram2D:
     def bins(self, value: Union[int, tuple[int, int]]):
         self._bins = value
         if self._data is not None and len(self._data) > 0:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def cmin(self) -> int:
@@ -1105,7 +1138,7 @@ class Histogram2D:
     def histogram_colormap(self, value: Any):
         self._histogram_colormap = value
         if self._histogram is not None:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def overlay_colormap(self) -> Any:
@@ -1113,8 +1146,13 @@ class Histogram2D:
 
     @overlay_colormap.setter
     def overlay_colormap(self, value: Any):
+        unchanged = (
+            isinstance(value, mcolors.Colormap)
+            and type(value) is type(self._overlay_colormap)
+            and value == self._overlay_colormap
+        )
         self._overlay_colormap = value
-        if self._color_indices is not None:
+        if self._color_indices is not None and not unchanged:
             self._colorize(self._color_indices)
 
     @property
@@ -1125,7 +1163,7 @@ class Histogram2D:
     def histogram_color_normalization_method(self, value: str):
         self._histogram_norm_method = value
         if self._histogram is not None:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def color_indices(self) -> np.ndarray | None:
@@ -1216,14 +1254,23 @@ class Histogram2D:
             return Normalize(vmin=vmin, vmax=vmax)
 
     def _refresh(self, force_redraw: bool = True):
+        self._refresh_due = False
         if self._data is None or len(self._data) == 0:
             self._remove_artists()
             return
 
-        x = self._data[:, 0]
-        y = self._data[:, 1]
-        counts, x_edges, y_edges = np.histogram2d(x, y, bins=self._bins)
-        self._histogram = (counts, x_edges, y_edges)
+        source = self._histogram_source
+        if (
+            self._histogram is None
+            or source is None
+            or source[0] is not self._data
+            or source[1] is not self._bins
+        ):
+            self._histogram = histogram2d(
+                self._data[:, 0], self._data[:, 1], self._bins
+            )
+            self._histogram_source = (self._data, self._bins)
+        counts, x_edges, y_edges = self._histogram
 
         norm = self._get_normalization(counts, is_overlay=False)
 
@@ -1290,16 +1337,16 @@ class Histogram2D:
         y = self._data[:, 1][non_zero]
         vals = indices[non_zero].astype(np.int32)
 
-        x_idx = np.digitize(x, x_edges) - 1
-        y_idx = np.digitize(y, y_edges) - 1
+        x_idx = digitize(x, x_edges) - 1
+        y_idx = digitize(y, y_edges) - 1
 
         valid = (x_idx >= 0) & (x_idx < nx) & (y_idx >= 0) & (y_idx < ny)
         if not np.any(valid):
             return None
 
-        grid = np.zeros((nx, ny), dtype=np.int32)
-        np.maximum.at(grid, (x_idx[valid], y_idx[valid]), vals[valid])
-        return grid
+        grid = np.zeros(nx * ny, dtype=np.int32)
+        np.maximum.at(grid, (x_idx * ny + y_idx)[valid], vals[valid])
+        return grid.reshape(nx, ny)
 
     def _render_overlay_grid(self, grid: np.ndarray | None):
         """Draw the categorical overlay image for a per-bin class ``grid``.
@@ -1554,7 +1601,7 @@ class Scatter:
 ScatterArtist = Scatter
 
 
-class Contour:
+class Contour(_DeferredRefresh):
     """Contour plot artist for phasor space with single and multi-group support."""
 
     data_changed_signal: Signal = Signal(np.ndarray)
@@ -1608,8 +1655,9 @@ class Contour:
         self._grouped_data = None
         if value is not None and len(value) > 0:
             self.data_changed_signal.emit(value)
-            self._refresh(force_redraw=False)
+            self._request_refresh()
         else:
+            self._refresh_due = False
             self._remove_artists()
 
     @property
@@ -1622,7 +1670,7 @@ class Contour:
         if (
             self._data is not None and len(self._data) > 0
         ) or self._grouped_data:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def levels(self) -> Union[int, list[float], np.ndarray]:
@@ -1634,7 +1682,7 @@ class Contour:
         if (
             self._data is not None and len(self._data) > 0
         ) or self._grouped_data:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def linewidths(self) -> float:
@@ -1646,7 +1694,7 @@ class Contour:
         if (
             self._data is not None and len(self._data) > 0
         ) or self._grouped_data:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def colormap(self) -> Any:
@@ -1658,7 +1706,7 @@ class Contour:
         if (
             self._data is not None and len(self._data) > 0
         ) or self._grouped_data:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def log_norm(self) -> bool:
@@ -1670,7 +1718,7 @@ class Contour:
         if (
             self._data is not None and len(self._data) > 0
         ) or self._grouped_data:
-            self._refresh(force_redraw=False)
+            self._request_refresh()
 
     @property
     def visible(self) -> bool:
@@ -1771,7 +1819,7 @@ class Contour:
             and len(self._bins) == 2
             and isinstance(self._bins[0], np.ndarray)
         ):
-            h_total, xedges, yedges = np.histogram2d(
+            h_total, xedges, yedges = histogram2d(
                 x_all, y_all, bins=self._bins
             )
             xcenters = xedges[:-1] + ((xedges[1:] - xedges[:-1]) / 2.0)
@@ -1786,7 +1834,7 @@ class Contour:
         else:
             bins_xy = (max(int(self._bins * aspect), 1), int(self._bins))
 
-        h_total, xedges, yedges = np.histogram2d(
+        h_total, xedges, yedges = histogram2d(
             x_all, y_all, bins=bins_xy, range=[xlim, ylim]
         )
         xcenters = xedges[:-1] + ((xedges[1:] - xedges[:-1]) / 2.0)
@@ -1818,6 +1866,7 @@ class Contour:
         return np.unique(levs)
 
     def _refresh(self, force_redraw: bool = True):
+        self._refresh_due = False
         self._remove_artists()
         if self._grouped_data:
             self._render_grouped_data()
@@ -1872,6 +1921,7 @@ class Contour:
         show_legend: bool = True,
     ):
         """Render multi-group / multi-layer contours on a shared, pooled bin grid."""
+        self._refresh_due = False
         self._remove_artists()
         self._data = None
         if not grouped_dict:
@@ -1928,7 +1978,7 @@ class Contour:
         for idx, gid in enumerate(group_keys):
             gx, gy = valid_groups[gid]
             # 2. Bin each group onto the shared common grid
-            h_g, _, _ = np.histogram2d(gx, gy, bins=[xedges, yedges])
+            h_g, _, _ = histogram2d(gx, gy, bins=[xedges, yedges])
             h_draw = h_g.astype(float)
             h_draw[h_draw <= 0] = np.nan
 
