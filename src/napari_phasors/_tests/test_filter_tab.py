@@ -930,11 +930,11 @@ def test_apply_filter_to_no_layers_is_a_no_op():
 
 
 def test_intensity_histogram_follows_the_mask(make_viewer_model, qtbot):
-    """The histogram and the slider show the pixels the mask keeps, also
-    when it is inverted or restricted to some of its labels.
+    """The histogram, the slider and the automatic threshold use the pixels
+    the mask keeps, also when it is inverted or restricted to some labels.
 
-    Regression: both used the non-zero pixels of the mask whatever its
-    options were, so an inverted mask showed exactly the excluded pixels.
+    Regression: they ignored the options, so an inverted mask showed exactly
+    the excluded pixels.
     """
     viewer = make_viewer_model()
     layer = create_image_layer_with_phasors()
@@ -962,3 +962,9 @@ def test_intensity_histogram_follows_the_mask(make_viewer_model, qtbot):
         assert fw.threshold_slider.maximum() == pytest.approx(
             np.nanmax(mean[kept]) * fw.threshold_factor, abs=1
         )
+        with patch.object(
+            fw, "calculate_automatic_threshold", return_value=0
+        ) as auto:
+            fw.threshold_method_combobox.setCurrentText("Otsu")
+            fw.on_threshold_method_changed()
+        np.testing.assert_array_equal(auto.call_args.args[1], mean[kept])

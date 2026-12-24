@@ -474,9 +474,9 @@ class FilterWidget(QWidget):
             # Collect mean data from all selected layers for automatic threshold
             all_mean_data = []
             for layer in selected_layers:
-                mean_data = layer.metadata.get('original_mean')
+                mean_data = masked_mean_values(layer)
                 if mean_data is not None:
-                    all_mean_data.append(mean_data.copy().flatten())
+                    all_mean_data.append(mean_data)
 
             if not all_mean_data:
                 return
