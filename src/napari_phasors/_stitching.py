@@ -511,14 +511,12 @@ def blend_phasor_tiles(
         # At most sixteen distinct edge combinations exist, and the ramps are
         # 1-D, so every tile's window costs a couple of hundred bytes.
         ramps = {}
+        tile_ramps = []
         for index in range(len(prepared)):
             key = _tile_edges(geometry, index, origins)
             if key not in ramps:
                 ramps[key] = feather_ramps((height, width), overlap_px, key)
-        tile_ramps = [
-            ramps[_tile_edges(geometry, index, origins)]
-            for index in range(len(prepared))
-        ]
+            tile_ramps.append(ramps[key])
     else:
         tile_ramps = [None] * len(prepared)
 

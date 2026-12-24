@@ -475,7 +475,7 @@ class FilterWidget(QWidget):
             for layer in selected_layers:
                 mean_data = layer.metadata.get('original_mean')
                 if mean_data is not None:
-                    all_mean_data.append(mean_data.copy().flatten())
+                    all_mean_data.append(mean_data.ravel())
 
             if not all_mean_data:
                 return
