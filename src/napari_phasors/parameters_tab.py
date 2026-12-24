@@ -41,6 +41,8 @@ from ._utils import (
     analysis_layer_name,
     analysis_section_stylesheet,
     batched_layer_updates,
+    draws_histogram_once,
+    finite_bounds,
     make_section,
     make_trash_button,
     setup_primary_button,
@@ -1305,6 +1307,7 @@ class ParametersWidget(AutoUpdateMixin, QWidget):
                 shown.append((entry, layers))
         return shown
 
+    @draws_histogram_once
     def update_histogram(self, update_bounds=True):
         """Plot the checked parameters of the selected images."""
         histogram = self.histogram_widget
@@ -1331,10 +1334,9 @@ class ParametersWidget(AutoUpdateMixin, QWidget):
         histogram._range_label_prefix = f"{histogram.xlabel} range"
         histogram.range_label.setText(f"{histogram.xlabel} range:")
         if update_bounds:
-            pooled = np.concatenate([d.ravel() for d in per_layer.values()])
-            pooled = pooled[np.isfinite(pooled)]
-            if pooled.size:
-                low, high = float(pooled.min()), float(pooled.max())
+            bounds = finite_bounds(per_layer.values())
+            if bounds is not None:
+                low, high = bounds
                 if high <= low:
                     high = low + 0.01
                 magnitude = max(abs(low), abs(high))

@@ -1026,7 +1026,7 @@ def test_fret_efficiency_rejects_bad_inputs_and_layers(
 
     with (
         patch("napari_phasors.fret_tab.show_error", errors.append),
-        patch("napari_phasors.fret_tab.phasor_nearest_neighbor", explode),
+        patch("napari_phasors.fret_tab.nearest_fret_efficiency", explode),
     ):
         widget.calculate_fret_efficiency()
     assert any("boom" in message for message in errors)

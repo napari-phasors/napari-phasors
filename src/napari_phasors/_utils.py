@@ -4,6 +4,7 @@ This module contains utility functions used by other modules.
 """
 
 import contextlib
+import functools
 import io
 import os
 import re
@@ -4995,6 +4996,50 @@ def _number_or(value, default: float) -> float:
     return number if np.isfinite(number) else default
 
 
+def finite_bounds(arrays):
+    """Return the ``(low, high)`` finite values of some arrays.
+
+    Parameters
+    ----------
+    arrays : iterable of array-like
+        Arrays of any shape, taken together.
+
+    Returns
+    -------
+    tuple of float or None
+        ``None`` when no array holds a finite value.
+    """
+    extremes = []
+    for array in arrays:
+        values = np.asarray(array)
+        values = values[np.isfinite(values)]
+        if values.size:
+            extremes.append((float(values.min()), float(values.max())))
+    if not extremes:
+        return None
+    lows, highs = zip(*extremes, strict=True)
+    return min(lows), max(highs)
+
+
+def draws_histogram_once(method):
+    """Redraw a tab's histogram at most once during a call of *method*.
+
+    Decorates the methods of the analysis tabs that change several things
+    about their ``histogram_widget``; see
+    :meth:`HistogramWidget.deferred_update`.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        histogram_widget = getattr(self, 'histogram_widget', None)
+        if histogram_widget is None:
+            return method(self, *args, **kwargs)
+        with histogram_widget.deferred_update():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class HistogramWidget(QWidget):
     """Reusable 1D histogram widget with colormap-synced colored bars.
 
@@ -5136,6 +5181,12 @@ class HistogramWidget(QWidget):
         # Raw pooled data (for central tendency computation)
         self._raw_valid_data = None
 
+        # Draws and ``dataChanged`` signals held back by
+        # :meth:`deferred_update` until its block ends.
+        self._update_depth = 0
+        self._render_due = False
+        self._data_changed_due = False
+
         # Full (un-sliced) per-layer arrays plus the time-lapse frame context
         # they were sliced with. Set by the analysis tabs via
         # :meth:`set_frame_source`; used only to export per-timepoint
@@ -5254,6 +5305,33 @@ class HistogramWidget(QWidget):
         # Buttons are disabled until data is loaded
         self._settings_button.setEnabled(False)
         self.save_button.setEnabled(False)
+
+    @contextlib.contextmanager
+    def deferred_update(self):
+        """Draw and announce the changes made in a block once, at its end.
+
+        Every method that changes the data or the display redraws the
+        histogram, and every change of the data makes the statistics dock
+        recompute its tables. An analysis tab making several such changes in
+        a row only needs the last of those results. Blocks may be nested; the
+        outermost one does the update.
+        """
+        self._update_depth += 1
+        try:
+            yield
+        finally:
+            self._update_depth -= 1
+            if self._update_depth == 0:
+                if self._render_due:
+                    self._render()
+                if self._data_changed_due:
+                    self._emit_data_changed()
+
+    def _emit_data_changed(self) -> None:
+        """Emit ``dataChanged``, or note it down in a deferred update."""
+        self._data_changed_due = self._update_depth > 0
+        if not self._data_changed_due:
+            self.dataChanged.emit()
 
     def _filter_valid_values(self, data: np.ndarray) -> np.ndarray:
         """Return finite values, optionally excluding non-positive entries."""
@@ -6201,7 +6279,7 @@ class HistogramWidget(QWidget):
                 return
             if self.counts is not None:
                 self._render()
-            self.dataChanged.emit()
+            self._emit_data_changed()
 
     # ------------------------------------------------------------------
     # Mask-label split
@@ -6506,7 +6584,7 @@ class HistogramWidget(QWidget):
         self._settings_button.setEnabled(True)
         self.save_button.setEnabled(True)
         self.show()
-        self.dataChanged.emit()
+        self._emit_data_changed()
 
     def _ingest_multi(self, datasets: dict, *, auto_sd: bool = True) -> None:
         """Histogram several datasets on one set of common bins."""
@@ -6543,7 +6621,7 @@ class HistogramWidget(QWidget):
         self._settings_button.setEnabled(True)
         self.save_button.setEnabled(True)
         self.show()
-        self.dataChanged.emit()
+        self._emit_data_changed()
 
     def rename_dataset(self, old_name: str, new_name: str) -> None:
         """Handle renaming of a dataset to preserve colors and groupings."""
@@ -6590,7 +6668,7 @@ class HistogramWidget(QWidget):
         if self._datasets:
             self._render()
             self.fig.canvas.draw_idle()
-            self.dataChanged.emit()
+            self._emit_data_changed()
 
     def remap_dataset_keys(self, old_to_new: dict) -> None:
         """Migrate persisted grouping/color state to new dataset labels.
@@ -6678,6 +6756,7 @@ class HistogramWidget(QWidget):
         self._raw_valid_data = None
         self._previous_dataset_count = 0
         self._input_datasets = {}
+        self._render_due = False
         self._forget_split_labels()
         if clear_frame_source:
             self._frame_context = None
@@ -6690,7 +6769,7 @@ class HistogramWidget(QWidget):
         self.fig.canvas.draw_idle()
         self._settings_button.setEnabled(False)
         self.save_button.setEnabled(False)
-        self.dataChanged.emit()
+        self._emit_data_changed()
 
     def clear(self) -> None:
         """Clear histogram data, including any time-lapse source."""
@@ -6767,7 +6846,7 @@ class HistogramWidget(QWidget):
         self._style_axes()
         if self.counts is not None:
             self._render()
-        self.dataChanged.emit()
+        self._emit_data_changed()
 
     def _style_axes(self, export_mode: bool = False) -> None:
         """Apply consistent styling to the axes and figure.
@@ -7051,6 +7130,9 @@ class HistogramWidget(QWidget):
 
     def _render(self) -> None:
         """Re-draw the histogram using the active display mode."""
+        self._render_due = self._update_depth > 0
+        if self._render_due:
+            return
         self._clear_figure_legends()
         self.ax.clear()
         self._axes_blank = False
@@ -7792,7 +7874,7 @@ def compute_dataset_statistics(
         hold zero pixels).
     """
     flat = np.asarray(data).ravel()
-    valid = flat[~np.isnan(flat) & np.isfinite(flat)]
+    valid = flat[np.isfinite(flat)]
     count = int(len(valid))
 
     if reference_count:

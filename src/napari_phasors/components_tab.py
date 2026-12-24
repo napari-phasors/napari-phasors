@@ -77,6 +77,7 @@ from ._mapping_filters import (
     select_harmonic,
     serialize_filter_applies,
     set_filters,
+    union_masks,
 )
 from ._parallel import parallel_map, parallel_rowwise
 from ._projection import linear_projection_fraction, projection_pair
@@ -92,6 +93,8 @@ from ._utils import (
     batched_layer_updates,
     component_analysis_label,
     concentration_analysis_label,
+    draws_histogram_once,
+    finite_bounds,
     is_component_fit_label,
     make_section,
     make_trash_button,
@@ -5107,6 +5110,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         self.component_polygon = ax.add_patch(polygon)
         self.parent_widget.canvas_widget.canvas.draw_idle()
 
+    @draws_histogram_once
     def _on_colormap_changed(self, event):
         """Handle changes to colormap of any fraction layer (linear projection or component fit)."""
         layer = event.source
@@ -5197,6 +5201,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # so follow the change even when it is not the primary one.
         self._refresh_histogram_series_colormaps()
 
+    @draws_histogram_once
     def _on_contrast_limits_changed(self, event):
         """Handle changes to contrast limits of any fraction layer."""
         layer = event.source
@@ -7216,18 +7221,19 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # runs once, not once per criterion and again for the total.
         context = self._context_for(layer, (mean, real, imag))
         stats = {}
+        active_masks = []
         for entry in filters:
             single = dict(entry, enabled=True)
             mask = combined_mask(
                 [single], mean, real, imag, harmonics, context=context
             )
+            if entry['enabled']:
+                active_masks.append(mask)
             prefix = "" if entry['enabled'] else "off · "
             stats[entry['id']] = (
                 f"{prefix}keeps {kept_fraction(mask, mean):.1%} of the pixels"
             )
-        total_mask = combined_mask(
-            filters, mean, real, imag, harmonics, context=context
-        )
+        total_mask = union_masks(active_masks)
         active = sum(1 for f in filters if f['enabled'])
         kept = kept_fraction(total_mask, mean)
         # Kept short so it fits the dock on one line; the sentence it stands
@@ -7810,8 +7816,11 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         self._invalidate_pixel_counts()
         # The output layers of every selected layer share one scene-graph
-        # rebuild.
-        with batched_layer_updates(self.viewer):
+        # rebuild and one redraw of the histogram.
+        with (
+            self.histogram_widget.deferred_update(),
+            batched_layer_updates(self.viewer),
+        ):
             if self.analysis_type == "Linear Projection":
                 self._run_linear_projection()
             elif self._is_concentration():
@@ -9526,6 +9535,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
             return None
         return tuple(colors[0][:3] if invert else colors[-1][:3])
 
+    @draws_histogram_once
     def _on_fraction_range_changed(self, min_val, max_val):
         """Handle range slider changes on the fraction histogram.
 
@@ -9608,6 +9618,7 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
 
         self.draw_line_between_components()
 
+    @draws_histogram_once
     def update_component_histogram(self):
         """Update the histogram with the fraction data of the checked components.
 
@@ -9649,21 +9660,20 @@ class ComponentsWidget(AutoUpdateMixin, QWidget):
         # Ensure the range slider uses the full original data extent of every
         # checked component. Without this, the default slider span (0..100 with
         # factor=1000) limits the max to 0.1 and causes max values to snap.
-        original_arrays = []
+        extremes = []
         for _comp_name, layers_map, invert in resolved:
             for fl in layers_map.values():
-                original = fl.metadata.get('fraction_data_original', fl.data)
-                valid = np.asarray(original, dtype=float)
-                if invert:
-                    valid = 1.0 - valid
-                valid = valid[np.isfinite(valid)]
-                if valid.size > 0:
-                    original_arrays.append(valid)
+                bounds = finite_bounds(
+                    [fl.metadata.get('fraction_data_original', fl.data)]
+                )
+                if bounds is not None:
+                    extremes.extend(
+                        1.0 - np.array(bounds) if invert else bounds
+                    )
 
-        if original_arrays:
-            pooled = np.concatenate(original_arrays)
-            data_min = float(np.min(pooled))
-            data_max = float(np.max(pooled))
+        if extremes:
+            data_min = float(min(extremes))
+            data_max = float(max(extremes))
             if data_max <= data_min:
                 data_max = data_min + 0.01
 

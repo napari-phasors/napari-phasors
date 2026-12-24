@@ -22,6 +22,8 @@ from napari_phasors._utils import (
     build_groups_from_layer_metadata,
     compute_dataset_statistics,
     create_colormap_icon,
+    draws_histogram_once,
+    finite_bounds,
     make_experimental_warning,
     save_groups_to_layer_metadata,
     split_items_by_group,
@@ -4522,3 +4524,70 @@ def test_colormap_icons_are_drawn_once_per_colormap():
     for size in range(utils._COLORMAP_ICON_CACHE_MAX + 1):
         create_colormap_icon("viridis", width=1 + size)
     assert len(utils._COLORMAP_ICON_CACHE) <= utils._COLORMAP_ICON_CACHE_MAX
+
+
+def test_histogram_deferred_update_draws_and_announces_once(qtbot):
+    """Changes made in one block are drawn, and reported, once at its end,
+    also when the block raises."""
+    widget = HistogramWidget()
+    qtbot.addWidget(widget)
+    widget.show()  # Showing a widget draws it, which is not counted here.
+    changes = []
+    widget.dataChanged.connect(lambda: changes.append(widget.counts.sum()))
+
+    with patch.object(widget.fig.canvas, "draw_idle") as draw:
+        with widget.deferred_update():
+            with widget.deferred_update():
+                widget.update_data(np.arange(5.0))
+            widget.update_data(np.arange(10.0))
+            # The data is there at once; only drawing it waits.
+            assert widget.counts.sum() == 10
+            draw.assert_not_called()
+        assert draw.call_count == 1
+        assert changes == [10]
+
+        with widget.deferred_update():
+            pass
+        assert draw.call_count == 1
+
+        with pytest.raises(ValueError, match="stop"):  # noqa: SIM117
+            with widget.deferred_update():
+                widget.update_data(np.arange(3.0))
+                raise ValueError("stop")
+        assert changes == [10, 3]
+
+
+def test_draws_histogram_once_decorates_tab_methods(qtbot):
+    """The decorated method keeps its arguments and its result."""
+
+    class Tab:
+        histogram_widget = None
+
+        @draws_histogram_once
+        def update(self, first, *, second):
+            """Docstring."""
+            if self.histogram_widget is not None:
+                self.histogram_widget.update_data(np.arange(4.0))
+                self.histogram_widget.update_data(np.arange(6.0))
+            return first, second
+
+    tab = Tab()
+    assert Tab.update.__doc__ == "Docstring."
+    assert tab.update(1, second=2) == (1, 2)
+
+    tab.histogram_widget = HistogramWidget()
+    qtbot.addWidget(tab.histogram_widget)
+    changes = []
+    tab.histogram_widget.dataChanged.connect(lambda: changes.append(1))
+    assert tab.update(1, second=2) == (1, 2)
+    assert changes == [1]
+
+
+def test_finite_bounds():
+    """The bounds span every array and ignore NaN and infinity."""
+    first = np.array([[1.0, np.nan], [np.inf, 3.0]])
+    second = np.array([-2, 2])
+    assert finite_bounds([first, second]) == (-2.0, 3.0)
+    assert finite_bounds([np.array([np.nan]), first]) == (1.0, 3.0)
+    assert finite_bounds([np.array([np.nan]), np.zeros(0)]) is None
+    assert finite_bounds([]) is None
